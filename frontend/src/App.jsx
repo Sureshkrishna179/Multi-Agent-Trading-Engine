@@ -296,11 +296,12 @@ export default function App() {
         });
         setLivePrices(prev => ({ ...prev, ...priceUpdates }));
 
-        // Automatically run deep 8-agent + Gemini analysis ONLY on Rank #1
-        const topSymbol = picks[0].symbol;
-        setActiveSymbol(topSymbol);
+        // Diversified Top-5 Execution: sequentially analyze & size-allocate all Top 5 picks
         setIsScreening(false);
-        await handleRunScan(topSymbol);
+        for (let i = 0; i < picks.length; i++) {
+          const sym = picks[i].symbol;
+          await handleRunScan(sym);
+        }
         return;
       }
     } catch {
