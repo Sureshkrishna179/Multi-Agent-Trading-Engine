@@ -6,7 +6,9 @@ export default function WatchlistBar({
   activeSymbol,
   onSelectSymbol,
   onScan,
+  onScanAll,
   isScanning,
+  isScreening,
   market
 }) {
   const [customInput, setCustomInput] = useState("");
@@ -51,12 +53,20 @@ export default function WatchlistBar({
 
         {/* Scan All Button */}
         <button
-          onClick={() => onScan(null, true)}
-          disabled={isScanning}
-          className="flex items-center justify-center space-x-1.5 bg-[#141428] hover:bg-[#1a1a36] border border-purple-500/30 text-purple-300 font-mono text-xs font-semibold px-4 py-1.5 rounded-lg transition-colors"
+          onClick={() => (onScanAll ? onScanAll() : onScan(null, true))}
+          disabled={isScanning || isScreening}
+          className="flex items-center justify-center space-x-1.5 bg-gradient-to-r from-purple-700/40 to-cyan-700/30 hover:from-purple-600/60 hover:to-cyan-600/40 disabled:opacity-50 border border-purple-500/50 text-purple-200 font-mono text-xs font-semibold px-4 py-1.5 rounded-lg transition-all shadow-sm"
         >
-          <Zap className="w-3.5 h-3.5 text-purple-400" />
-          <span>SCAN ALL {watchlist.length} ASSETS</span>
+          {isScreening ? (
+            <RefreshCw className="w-3.5 h-3.5 animate-spin text-cyan-300" />
+          ) : (
+            <Zap className="w-3.5 h-3.5 text-amber-400" />
+          )}
+          <span>
+            {isScreening
+              ? `SCREENING ALL ${watchlist.length} ASSETS...`
+              : `SCAN ALL ${watchlist.length} ${market === "indian" ? "INDIAN STOCKS" : "CRYPTO PAIRS"}`}
+          </span>
         </button>
       </div>
 

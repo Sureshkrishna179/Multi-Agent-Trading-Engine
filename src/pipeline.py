@@ -45,7 +45,7 @@ def run_pipeline(symbol: str, market_type: str, df=None, current_price: float = 
             if current_price is None:
                 current_price = indian_market.get_current_price(symbol)
         else:
-            df = crypto_market.fetch_ohlcv(symbol, timeframe="1d", limit=60)
+            df = crypto_market.fetch_ohlcv(symbol, timeframe="4h", limit=120)
             if current_price is None:
                 current_price = crypto_market.get_current_price(symbol)
     elif current_price is None and df is not None and not df.empty:
