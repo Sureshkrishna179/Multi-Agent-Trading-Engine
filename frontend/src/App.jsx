@@ -12,12 +12,25 @@ import {
   MOCK_COMMITTEE_DATA, generateCandles 
 } from './mockData';
 
-const API_BASE = "http://localhost:8000";
-const WS_BASE = "ws://localhost:8000/ws";
+const isDevVite = typeof window !== "undefined" && window.location.port === "5173";
+const API_BASE = isDevVite ? "http://localhost:8000" : "";
+const WS_BASE = isDevVite
+  ? "ws://localhost:8000/ws"
+  : `${typeof window !== "undefined" && window.location.protocol === "https:" ? "wss:" : "ws:"}//${typeof window !== "undefined" ? window.location.host : "localhost:8000"}/ws`;
+
+function normalizeDebate(debate) {
+  if (!debate) return null;
+  return {
+    bull: debate.bull || debate.bull_case || "N/A",
+    bear: debate.bear || debate.bear_case || "N/A",
+    judge: debate.judge || debate.judge_decision || debate.judge_reasoning || "N/A",
+  };
+}
 
 export default function App() {
   const [market, setMarket] = useState("indian"); // "indian" | "crypto"
   const [activeSymbol, setActiveSymbol] = useState("RELIANCE.NS");
+  const [trades, setTrades] = useState(MOCK_TRADES);
   const [selectedTrade, setSelectedTrade] = useState(MOCK_TRADES[0]); // Default inspect Trade #1
   const [candles, setCandles] = useState([]);
   const [portfolio, setPortfolio] = useState(MOCK_PORTFOLIO.indian);
@@ -37,11 +50,11 @@ export default function App() {
     setActiveSymbol(firstAsset.symbol);
     setPortfolio(market === "indian" ? MOCK_PORTFOLIO.indian : MOCK_PORTFOLIO.crypto);
 
-    // Try fetching live portfolio from backend if running
+    // Try fetching live portfolio & persisted trade ledger from backend if running
     fetch(`${API_BASE}/api/portfolio?market=${market}`)
       .then(r => r.json())
       .then(data => {
-        if (data.available_capital) {
+        if (data.available_capital !== undefined) {
           setPortfolio(prev => ({
             ...prev,
             available_capital: data.available_capital,
@@ -49,6 +62,18 @@ export default function App() {
             open_positions: data.open_positions,
             total_trades: data.total_trades
           }));
+        }
+      })
+      .catch(() => {});
+
+    fetch(`${API_BASE}/api/trades`)
+      .then(r => r.json())
+      .then(data => {
+        if (Array.isArray(data.trades) && data.trades.length > 0) {
+          setTrades(prev => {
+            const liveIds = new Set(data.trades.map(t => t.id));
+            return [...data.trades, ...MOCK_TRADES.filter(t => !liveIds.has(t.id))];
+          });
         }
       })
       .catch(() => {});
@@ -91,8 +116,21 @@ export default function App() {
           const msg = JSON.parse(event.data);
           if (msg.type === "SCAN_COMPLETED") {
             const data = msg.data;
+            if (data.trade_record) {
+              setTrades(prev => [data.trade_record, ...prev.filter(t => t.id !== data.trade_record.id)]);
+            }
+            if (data.portfolio) {
+              setPortfolio(prev => ({
+                ...prev,
+                available_capital: data.portfolio.available_capital ?? prev.available_capital,
+                daily_pnl: data.portfolio.daily_pnl ?? prev.daily_pnl,
+                open_positions: data.portfolio.open_positions ?? prev.open_positions,
+                total_trades: data.portfolio.total_trades ?? prev.total_trades,
+              }));
+            }
             if (data.symbol === activeSymbol) {
-              if (data.debate) setActiveDebate(data.debate);
+              if (data.debate) setActiveDebate(normalizeDebate(data.debate));
+              if (data.trade_record) setSelectedTrade(data.trade_record);
             }
           }
         } catch {
@@ -148,7 +186,20 @@ export default function App() {
         body: JSON.stringify({ symbol: sym, market_type: market })
       });
       const data = await res.json();
-      if (data.debate) setActiveDebate(data.debate);
+      if (data.debate) setActiveDebate(normalizeDebate(data.debate));
+      if (data.trade_record) {
+        setTrades(prev => [data.trade_record, ...prev.filter(t => t.id !== data.trade_record.id)]);
+        setSelectedTrade(data.trade_record);
+      }
+      if (data.portfolio) {
+        setPortfolio(prev => ({
+          ...prev,
+          available_capital: data.portfolio.available_capital ?? prev.available_capital,
+          daily_pnl: data.portfolio.daily_pnl ?? prev.daily_pnl,
+          open_positions: data.portfolio.open_positions ?? prev.open_positions,
+          total_trades: data.portfolio.total_trades ?? prev.total_trades,
+        }));
+      }
     } catch {
       // Keep rich mock state if offline
     } finally {
@@ -222,7 +273,7 @@ export default function App() {
             {/* Zone D: Ultra-Fast Past Trade & Audit Tape (7 Cols) */}
             <div className="lg:col-span-7 h-full">
               <ZoneD_TradeLedger
-                trades={MOCK_TRADES}
+                trades={trades}
                 selectedTradeId={selectedTrade?.id}
                 onSelectTrade={handleSelectTrade}
                 currency={currency}

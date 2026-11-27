@@ -152,12 +152,28 @@ def run_pipeline(symbol: str, market_type: str, df=None, current_price: float = 
                 stop_loss = current_price * 1.02
                 take_profit = current_price * 0.96
 
+    rr_ratio = strat_result.get("risk_reward_ratio")
+    if rr_ratio is None and stop_loss and take_profit and current_price:
+        risk_dist = abs(current_price - stop_loss)
+        reward_dist = abs(take_profit - current_price)
+        if risk_dist > 0:
+            rr_ratio = round(reward_dist / risk_dist, 2)
+
     consensus_proposal = {
         "action": consensus["consensus_action"],
         "confidence": consensus["confidence"],
+        "entry_price": current_price,
         "reasoning": f"Weighted Consensus: {consensus['strength']} {consensus['consensus_action']} (Score: {consensus['consensus_score']:.2f})",
         "stop_loss": stop_loss,
         "take_profit": take_profit,
+        "risk_reward_ratio": rr_ratio,
+        "consensus_score": consensus["consensus_score"],
+        "consensus_action": f"{consensus['strength']} {consensus['consensus_action']}",
+        "debate": {
+            "bull": debate_result.get("bull_case", "N/A"),
+            "bear": debate_result.get("bear_case", "N/A"),
+            "judge": debate_result.get("judge_decision", "N/A"),
+        },
     }
     
     risk_result = risk_executor_agent.analyze(consensus_proposal, symbol, market_type)

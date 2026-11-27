@@ -80,7 +80,7 @@ export default function ZoneD_TradeLedger({
         <table className="w-full text-left font-mono text-xs border-collapse">
           <thead className="bg-[#0e101d] text-gray-400 text-[10px] uppercase tracking-wider sticky top-0 z-10 border-b border-[#1a1c2e]">
             <tr>
-              <th className="py-2 px-3">Time</th>
+              <th className="py-2 px-3">Date &amp; Time</th>
               <th className="py-2 px-3">Asset</th>
               <th className="py-2 px-3">Side</th>
               <th className="py-2 px-3">Entry → Target</th>
@@ -96,6 +96,7 @@ export default function ZoneD_TradeLedger({
               const isLoss = t.status_type === "LOSS";
               const isOpen = t.status_type === "OPEN";
               const isVeto = t.status_type === "VETO";
+              const targetPrice = t.exit > 0 ? t.exit : (t.tp > 0 ? t.tp : 0);
 
               return (
                 <tr
@@ -107,9 +108,10 @@ export default function ZoneD_TradeLedger({
                       : 'hover:bg-[#121424]'
                   }`}
                 >
-                  {/* Time */}
-                  <td className="py-2 px-3 text-gray-400 text-[11px] whitespace-nowrap">
-                    {t.time}
+                  {/* Date & Time */}
+                  <td className="py-2 px-3 text-[11px] whitespace-nowrap">
+                    <div className="text-gray-200 font-semibold">{t.time}</div>
+                    <div className="text-[10px] text-gray-500">{t.date || "—"}</div>
                   </td>
 
                   {/* Asset */}
@@ -120,7 +122,7 @@ export default function ZoneD_TradeLedger({
                     </span>
                   </td>
 
-                  {/* Side */}
+                  {/* Side & Qty */}
                   <td className="py-2 px-3 whitespace-nowrap">
                     <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                       t.side === "LONG"
@@ -129,16 +131,21 @@ export default function ZoneD_TradeLedger({
                     }`}>
                       {t.side}
                     </span>
+                    {t.position_size > 0 && (
+                      <div className="text-[10px] text-gray-400 mt-0.5">
+                        Qty: {t.position_size}
+                      </div>
+                    )}
                   </td>
 
-                  {/* Entry -> Exit */}
+                  {/* Entry -> Exit / TP */}
                   <td className="py-2 px-3 text-gray-300 text-[11px] whitespace-nowrap">
                     <span className="text-gray-400">{currency}{t.entry.toLocaleString()}</span>
-                    {t.exit > 0 && (
+                    {targetPrice > 0 && (
                       <>
                         <ArrowRight className="w-3 h-3 inline mx-1 text-gray-600" />
-                        <span className={isWin ? "text-emerald-400 font-semibold" : "text-rose-400 font-semibold"}>
-                          {currency}{t.exit.toLocaleString()}
+                        <span className={isWin ? "text-emerald-400 font-semibold" : isOpen ? "text-cyan-300 font-semibold" : "text-rose-400 font-semibold"}>
+                          {currency}{targetPrice.toLocaleString()}
                         </span>
                       </>
                     )}

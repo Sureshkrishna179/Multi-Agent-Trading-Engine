@@ -15,28 +15,56 @@ Hard Veto Rules:
   - Halts all trading if daily drawdown exceeds 6%.
 """
 
+import os
 import json
 from datetime import datetime, timezone, timedelta
 from src import config
 
+LEDGER_FILE = os.path.join(".cache", "paper_trades.json")
 
-# ── Paper Trading Ledger (in-memory for simulation) ────────────
-_paper_portfolio = {
-    "indian": {
-        "capital": config.DEFAULT_CAPITAL_INR,
-        "currency": "INR",
-        "open_positions": [],
-        "trade_history": [],
-        "daily_pnl": 0.0,
-    },
-    "crypto": {
-        "capital": config.DEFAULT_CAPITAL_USD,
-        "currency": "USD",
-        "open_positions": [],
-        "trade_history": [],
-        "daily_pnl": 0.0,
+
+def _default_portfolio() -> dict:
+    return {
+        "indian": {
+            "capital": config.DEFAULT_CAPITAL_INR,
+            "currency": "INR",
+            "open_positions": [],
+            "trade_history": [],
+            "daily_pnl": 0.0,
+        },
+        "crypto": {
+            "capital": config.DEFAULT_CAPITAL_USD,
+            "currency": "USD",
+            "open_positions": [],
+            "trade_history": [],
+            "daily_pnl": 0.0,
+        }
     }
-}
+
+
+def _load_portfolio() -> dict:
+    if os.path.exists(LEDGER_FILE):
+        try:
+            with open(LEDGER_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if "indian" in data and "crypto" in data:
+                return data
+        except Exception:
+            pass
+    return _default_portfolio()
+
+
+def _save_portfolio(portfolio: dict):
+    os.makedirs(os.path.dirname(LEDGER_FILE), exist_ok=True)
+    try:
+        with open(LEDGER_FILE, "w", encoding="utf-8") as f:
+            json.dump(portfolio, f, indent=2)
+    except Exception as e:
+        print(f"   ⚠️ Could not save paper ledger: {e}")
+
+
+# ── Paper Trading Ledger (persisted to disk) ───────────────────
+_paper_portfolio = _load_portfolio()
 
 
 def calculate_position_size(
@@ -180,17 +208,85 @@ def validate_trade_proposal(trade_proposal: dict, market_type: str = "indian") -
     }
 
 
-def execute_paper_trade(validated_trade: dict, symbol: str, market_type: str = "indian") -> dict:
+def _build_trade_record(
+    symbol: str,
+    market_type: str,
+    action: str,
+    entry: float,
+    sl: float,
+    tp: float,
+    rr_ratio: float,
+    position_size: int,
+    risk_amount: float,
+    risk_percent: float,
+    approved: bool,
+    veto_reasons: list,
+    trade_proposal: dict = None,
+) -> dict:
+    """Create a standardized, UI-ready trade record with full date and IST time."""
+    ist_tz = timezone(timedelta(hours=5, minutes=30))
+    now_ist = datetime.now(ist_tz)
+    trade_proposal = trade_proposal or {}
+
+    side = "LONG" if action == "BUY" else "SHORT"
+    market_label = "NSE" if market_type == "indian" else "CRYPTO"
+    trade_id = f"PAPER-{now_ist.strftime('%Y%m%d%H%M%S')}-{symbol.replace('/', '-')}"
+
+    rr_str = f"1:{rr_ratio}" if rr_ratio else "N/A"
+    if approved:
+        status = "ACTIVE"
+        status_type = "OPEN"
+        risk_check = f"APPROVED (Risk {risk_percent}% · {position_size} units)"
+    else:
+        status = "VETOED"
+        status_type = "VETO"
+        reason_text = veto_reasons[0] if veto_reasons else "Risk rule violation"
+        risk_check = f"⛔ {reason_text}"
+
+    return {
+        "id": trade_id,
+        "trade_id": trade_id,
+        "date": now_ist.strftime("%Y-%m-%d"),
+        "time": now_ist.strftime("%H:%M:%S IST"),
+        "timestamp": now_ist.isoformat(),
+        "symbol": symbol,
+        "market": market_label,
+        "market_type": market_type,
+        "action": action,
+        "side": side,
+        "entry": round(float(entry), 2) if entry else 0,
+        "entry_price": round(float(entry), 2) if entry else 0,
+        "exit": 0,
+        "sl": round(float(sl), 2) if sl else 0,
+        "stop_loss": round(float(sl), 2) if sl else 0,
+        "tp": round(float(tp), 2) if tp else 0,
+        "take_profit": round(float(tp), 2) if tp else 0,
+        "rr": rr_str,
+        "risk_reward_ratio": rr_ratio,
+        "position_size": position_size,
+        "risk_amount": risk_amount,
+        "risk_percent": risk_percent,
+        "consensus_score": round(float(trade_proposal.get("consensus_score", 0.0)), 2),
+        "consensus_action": trade_proposal.get("consensus_action", action),
+        "pnl": 0,
+        "pnl_pct": 0.0,
+        "status": status,
+        "status_type": status_type,
+        "risk_check": risk_check,
+        "active": approved,
+        "mode": "PAPER_TRADING",
+        "debate": trade_proposal.get("debate"),
+    }
+
+
+def execute_paper_trade(
+    validated_trade: dict,
+    symbol: str,
+    market_type: str = "indian",
+    trade_proposal: dict = None,
+) -> dict:
     """
     Execute a validated trade in Paper Trading mode (virtual simulation).
-
-    Args:
-        validated_trade: Output from validate_trade_proposal() with approved=True.
-        symbol: Ticker symbol.
-        market_type: "indian" or "crypto".
-
-    Returns:
-        Trade execution receipt.
     """
     if not validated_trade.get("approved"):
         return {
@@ -199,29 +295,26 @@ def execute_paper_trade(validated_trade: dict, symbol: str, market_type: str = "
             "veto_reasons": validated_trade.get("veto_reasons", []),
         }
 
-    ist_offset = timedelta(hours=5, minutes=30)
-    timestamp = datetime.now(timezone.utc) + ist_offset
+    trade_record = _build_trade_record(
+        symbol=symbol,
+        market_type=market_type,
+        action=validated_trade["action"],
+        entry=validated_trade["entry_price"],
+        sl=validated_trade["stop_loss"],
+        tp=validated_trade["take_profit"],
+        rr_ratio=validated_trade.get("risk_reward_ratio"),
+        position_size=validated_trade["position_size"],
+        risk_amount=validated_trade["risk_amount"],
+        risk_percent=validated_trade["risk_percent"],
+        approved=True,
+        veto_reasons=[],
+        trade_proposal=trade_proposal,
+    )
 
-    trade_record = {
-        "trade_id": f"PAPER-{timestamp.strftime('%Y%m%d%H%M%S')}-{symbol.replace('/', '-')}",
-        "timestamp": timestamp.isoformat(),
-        "symbol": symbol,
-        "market_type": market_type,
-        "action": validated_trade["action"],
-        "entry_price": validated_trade["entry_price"],
-        "stop_loss": validated_trade["stop_loss"],
-        "take_profit": validated_trade["take_profit"],
-        "position_size": validated_trade["position_size"],
-        "risk_amount": validated_trade["risk_amount"],
-        "risk_percent": validated_trade["risk_percent"],
-        "risk_reward_ratio": validated_trade["risk_reward_ratio"],
-        "status": "OPEN",
-        "mode": "PAPER_TRADING",
-    }
-
-    # Add to portfolio
+    # Add to portfolio & persist
     _paper_portfolio[market_type]["open_positions"].append(trade_record)
     _paper_portfolio[market_type]["trade_history"].append(trade_record)
+    _save_portfolio(_paper_portfolio)
 
     return {
         "executed": True,
@@ -233,9 +326,6 @@ def execute_paper_trade(validated_trade: dict, symbol: str, market_type: str = "
 def get_portfolio_status(market_type: str = "indian") -> dict:
     """
     Get current paper trading portfolio status.
-
-    Returns:
-        Dict with capital, open positions count, and trade history count.
     """
     portfolio = _paper_portfolio[market_type]
 
@@ -246,20 +336,28 @@ def get_portfolio_status(market_type: str = "indian") -> dict:
         "open_positions": len(portfolio["open_positions"]),
         "total_trades": len(portfolio["trade_history"]),
         "daily_pnl": portfolio["daily_pnl"],
+        "positions": portfolio["open_positions"],
     }
+
+
+def get_trade_history(market_type: str = None) -> list:
+    """
+    Return persisted trade history (newest first).
+    If market_type is None, returns combined history across both markets.
+    """
+    if market_type in ("indian", "crypto"):
+        trades = list(_paper_portfolio[market_type]["trade_history"])
+    else:
+        trades = list(_paper_portfolio["indian"]["trade_history"]) + list(
+            _paper_portfolio["crypto"]["trade_history"]
+        )
+    trades.sort(key=lambda t: t.get("timestamp", ""), reverse=True)
+    return trades
 
 
 def analyze(trade_proposal: dict, symbol: str, market_type: str = "indian") -> dict:
     """
     Full risk validation & execution pipeline for Agent 4.
-
-    Args:
-        trade_proposal: Output from Agent 3 (strategy_agent.analyze).
-        symbol: Ticker symbol.
-        market_type: "indian" or "crypto".
-
-    Returns:
-        Complete risk assessment and execution result payload.
     """
     # Step 1: Validate against all risk rules
     validation = validate_trade_proposal(trade_proposal, market_type)
@@ -267,7 +365,27 @@ def analyze(trade_proposal: dict, symbol: str, market_type: str = "indian") -> d
     # Step 2: Execute if approved (Paper Trading mode)
     execution = {"executed": False, "reason": "Not approved."}
     if validation["approved"] and config.EXECUTION_MODE == "PAPER":
-        execution = execute_paper_trade(validation, symbol, market_type)
+        execution = execute_paper_trade(validation, symbol, market_type, trade_proposal=trade_proposal)
+    elif not validation["approved"] and trade_proposal.get("action") in ("BUY", "SELL"):
+        # Record vetoed BUY/SELL proposals in audit tape so user sees why it was blocked + timestamp
+        veto_record = _build_trade_record(
+            symbol=symbol,
+            market_type=market_type,
+            action=trade_proposal.get("action", "BUY"),
+            entry=trade_proposal.get("entry_price") or 0,
+            sl=trade_proposal.get("stop_loss") or 0,
+            tp=trade_proposal.get("take_profit") or 0,
+            rr_ratio=trade_proposal.get("risk_reward_ratio"),
+            position_size=0,
+            risk_amount=0,
+            risk_percent=0,
+            approved=False,
+            veto_reasons=validation.get("veto_reasons", []),
+            trade_proposal=trade_proposal,
+        )
+        _paper_portfolio[market_type]["trade_history"].append(veto_record)
+        _save_portfolio(_paper_portfolio)
+        execution["trade_record"] = veto_record
 
     # Step 3: Get portfolio snapshot
     portfolio = get_portfolio_status(market_type)

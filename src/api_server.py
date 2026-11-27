@@ -93,6 +93,13 @@ def get_portfolio(market: str = Query("indian")):
     }
 
 
+@app.get("/api/trades")
+def get_trades(market: Optional[str] = Query(None)):
+    """Returns persisted executed and vetoed paper trades with date & IST execution time."""
+    clean_market = market.lower() if market in ("indian", "crypto") else None
+    return {"trades": risk_executor_agent.get_trade_history(clean_market)}
+
+
 @app.get("/api/watchlists")
 def get_watchlists():
     """Returns the default Indian and Crypto watchlists."""
@@ -185,6 +192,9 @@ async def scan_symbol(req: ScanRequest):
         # Check volatility
         vol_alert = check_volatility(symbol, price, market)
 
+        risk_exec = res.get("agent_4_risk_execution", {})
+        trade_record = risk_exec.get("execution", {}).get("trade_record")
+
         output = {
             "symbol": symbol,
             "market": market,
@@ -202,7 +212,9 @@ async def scan_symbol(req: ScanRequest):
             "ml": res.get("agent_7_ml", {}),
             "ml_health": res.get("ml_health", {}),
             "debate": res.get("agent_6_debate", {}),
-            "risk": res.get("agent_4_risk_execution", {}).get("risk_validation", {}),
+            "risk": risk_exec.get("risk_validation", {}),
+            "trade_record": trade_record,
+            "portfolio": risk_exec.get("portfolio_status", {}),
             "volatility_alert": vol_alert
         }
 
