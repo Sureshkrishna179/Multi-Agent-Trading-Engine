@@ -61,7 +61,7 @@ st.markdown("""
     <div style="background:#0d0d1a;border:1px solid #1e1e2e;border-radius:10px;padding:16px;">
         <div style="font-family:'JetBrains Mono',monospace;font-size:10px;color:#7c3aed;letter-spacing:2px;">AGENT 06</div>
         <div style="font-family:'JetBrains Mono',monospace;font-size:14px;font-weight:600;color:#e2e8f0;margin:4px 0;">Bull/Bear Debate</div>
-        <div style="font-size:11px;color:#4b5563;">Gemini 3.6 Flash · Wall Street desk persona</div>
+        <div style="font-size:11px;color:#4b5563;">Gemini AI · Wall Street desk persona</div>
         <div style="font-family:'JetBrains Mono',monospace;font-size:10px;color:#374151;margin-top:8px;">WEIGHT: 10%</div>
     </div>
     <div style="background:#0d0d1a;border:1px solid #1e1e2e;border-radius:10px;padding:16px;">
@@ -87,7 +87,7 @@ if report:
     """, unsafe_allow_html=True)
     summary = report.get("summary", {})
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Total Scanned", report.get("total_scanned", 0))
+    c1.metric("Total Scanned", report.get("total_universe_scanned", report.get("total_scanned", 0)))
     c2.metric("🟢 BUY Signals", summary.get("buy_signals", 0))
     c3.metric("🔴 SELL Signals", summary.get("sell_signals", 0))
     c4.metric("⚪ HOLD Signals", summary.get("hold_signals", 0))

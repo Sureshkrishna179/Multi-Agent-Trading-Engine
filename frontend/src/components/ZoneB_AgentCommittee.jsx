@@ -54,7 +54,7 @@ export default function ZoneB_AgentCommittee({ committeeData = {} }) {
             {consensus.action}
           </div>
           <div className="font-mono text-xs text-gray-400">
-            Score: <strong className="text-white text-sm">{consensus.score > 0 ? `+${consensus.score.toFixed(2)}` : consensus.score?.toFixed(2)}</strong>
+            Score: <strong className="text-white text-sm">{(consensus.score ?? 0) > 0 ? `+${(consensus.score ?? 0).toFixed(2)}` : (consensus.score ?? 0).toFixed(2)}</strong>
             <span className="text-gray-500 text-[10px]"> / 1.0</span>
           </div>
         </div>
@@ -63,7 +63,7 @@ export default function ZoneB_AgentCommittee({ committeeData = {} }) {
         <div className="w-full bg-[#151726] h-2 rounded-full overflow-hidden mt-2 relative">
           <div
             className={`h-full rounded-full transition-all duration-500 ${isBuy ? 'bg-emerald-400' : isSell ? 'bg-rose-500' : 'bg-gray-400'}`}
-            style={{ width: `${Math.min(100, Math.max(10, Math.abs(consensus.score || 0.8) * 100))}%` }}
+            style={{ width: `${Math.min(100, Math.max(4, Math.abs(consensus.score ?? 0) * 100))}%` }}
           />
         </div>
         <div className="flex justify-between text-[10px] font-mono text-gray-500 mt-1">
@@ -79,18 +79,18 @@ export default function ZoneB_AgentCommittee({ committeeData = {} }) {
         <div className="bg-[#0f1120] border border-[#1e2238] rounded-lg p-2.5 hover:border-cyan-500/40 transition-colors">
           <div className="flex items-center justify-between text-[10px] text-gray-400 mb-1">
             <span className="text-cyan-400 font-bold">01 TECH</span>
-            <span className="text-emerald-400 font-semibold">{tech.regime || "BULLISH"}</span>
+            <span className="text-emerald-400 font-semibold">{tech.regime ?? "SIDEWAYS"}</span>
           </div>
           <div className="flex items-baseline justify-between">
             <span className="text-gray-400">RSI (14)</span>
-            <strong className="text-white text-sm">{tech.rsi || 64.2}</strong>
+            <strong className="text-white text-sm">{tech.rsi ?? 50}</strong>
           </div>
           <div className="w-full bg-[#1b1e33] h-1.5 rounded-full overflow-hidden mt-1">
-            <div className="bg-cyan-400 h-full rounded-full" style={{ width: `${tech.rsi || 64}%` }} />
+            <div className="bg-cyan-400 h-full rounded-full" style={{ width: `${tech.rsi ?? 50}%` }} />
           </div>
           <div className="text-[10px] text-gray-500 mt-1 flex justify-between">
-            <span>MACD {tech.macd || "+14.8"}</span>
-            <span>ADX {tech.adx || 31.4}</span>
+            <span>MACD {tech.macd ?? "0.00"}</span>
+            <span>ADX {tech.adx ?? "—"}</span>
           </div>
         </div>
 
@@ -98,18 +98,18 @@ export default function ZoneB_AgentCommittee({ committeeData = {} }) {
         <div className="bg-[#0f1120] border border-[#1e2238] rounded-lg p-2.5 hover:border-purple-500/40 transition-colors">
           <div className="flex items-center justify-between text-[10px] text-gray-400 mb-1">
             <span className="text-purple-400 font-bold">02 SENTIMENT</span>
-            <span className="text-emerald-400 font-semibold">{sent.label || "GREED"}</span>
+            <span className="text-emerald-400 font-semibold">{sent.label ?? "NEUTRAL"}</span>
           </div>
           <div className="flex items-baseline justify-between">
             <span className="text-gray-400">Fear/Greed</span>
-            <strong className="text-white text-sm">{sent.sentiment_index || 78}/100</strong>
+            <strong className="text-white text-sm">{sent.sentiment_index ?? 50}/100</strong>
           </div>
           <div className="w-full bg-[#1b1e33] h-1.5 rounded-full overflow-hidden mt-1">
-            <div className="bg-purple-500 h-full rounded-full" style={{ width: `${sent.sentiment_index || 78}%` }} />
+            <div className="bg-purple-500 h-full rounded-full" style={{ width: `${sent.sentiment_index ?? 50}%` }} />
           </div>
           <div className="text-[10px] text-gray-500 mt-1 flex justify-between">
             <span>RSS + ISB</span>
-            <span className="text-emerald-400">{sent.live_sources || "4/4 live"}</span>
+            <span className="text-emerald-400">{sent.live_sources ?? "0 live"}</span>
           </div>
         </div>
 
@@ -117,13 +117,13 @@ export default function ZoneB_AgentCommittee({ committeeData = {} }) {
         <div className="bg-[#0f1120] border border-[#1e2238] rounded-lg p-2.5 hover:border-amber-500/40 transition-colors">
           <div className="flex items-center justify-between text-[10px] text-gray-400 mb-1">
             <span className="text-amber-400 font-bold">03 STRATEGIES</span>
-            <span className="text-emerald-400 font-semibold">{strat.triggered_count || 24}/111</span>
+            <span className="text-emerald-400 font-semibold">{strat.triggered_count ?? 0}/111</span>
           </div>
           <div className="text-white font-semibold text-xs truncate mt-0.5">
-            {strat.top_pattern || "Bullish Engulfing"}
+            {strat.top_pattern ?? "CONFLUENCE"}
           </div>
           <div className="text-[10px] text-gray-500 mt-1">
-            Confluence: <strong className="text-amber-300">{(strat.score || 0.85).toFixed(2)}</strong> / 1.0
+            Confluence: <strong className="text-amber-300">{Number(strat.score ?? 0).toFixed(2)}</strong> / 1.0
           </div>
         </div>
 
@@ -131,14 +131,14 @@ export default function ZoneB_AgentCommittee({ committeeData = {} }) {
         <div className="bg-[#0f1120] border border-[#1e2238] rounded-lg p-2.5 hover:border-blue-500/40 transition-colors">
           <div className="flex items-center justify-between text-[10px] text-gray-400 mb-1">
             <span className="text-blue-400 font-bold">05 FUNDAMENTAL</span>
-            <span className="text-cyan-400 font-semibold">{fund.label || "FAIR VALUE"}</span>
+            <span className="text-cyan-400 font-semibold">{fund.label ?? "N/A"}</span>
           </div>
           <div className="flex justify-between text-[11px] text-gray-300 mt-0.5">
-            <span>P/E: <strong className="text-white">{fund.pe_ratio || "24.2"}</strong></span>
-            <span>D/E: <strong className="text-white">{fund.de_ratio || "0.42"}</strong></span>
+            <span>P/E: <strong className="text-white">{fund.pe_ratio ?? "—"}</strong></span>
+            <span>D/E: <strong className="text-white">{fund.de_ratio ?? "—"}</strong></span>
           </div>
           <div className="text-[10px] text-gray-500 mt-1">
-            YoY Growth: <strong className="text-emerald-400">{fund.growth || "+14.8%"}</strong>
+            YoY Growth: <strong className="text-emerald-400">{fund.growth ?? "—"}</strong>
           </div>
         </div>
 
@@ -146,18 +146,18 @@ export default function ZoneB_AgentCommittee({ committeeData = {} }) {
         <div className="bg-[#0f1120] border border-[#1e2238] rounded-lg p-2.5 hover:border-emerald-500/40 transition-colors">
           <div className="flex items-center justify-between text-[10px] text-gray-400 mb-1">
             <span className="text-emerald-400 font-bold">07 ML BRAIN</span>
-            <span className="text-emerald-400 font-semibold">{ml.drift_status || "HEALTHY"}</span>
+            <span className="text-emerald-400 font-semibold">{ml.drift_status ?? "HEALTHY"}</span>
           </div>
           <div className="flex items-baseline justify-between">
             <span className="text-gray-400">Direction Prob</span>
-            <strong className="text-white text-sm">{ml.probability || 84.2}%</strong>
+            <strong className="text-white text-sm">{ml.probability ?? 0}%</strong>
           </div>
           <div className="w-full bg-[#1b1e33] h-1.5 rounded-full overflow-hidden mt-1">
-            <div className="bg-emerald-400 h-full rounded-full" style={{ width: `${ml.probability || 84}%` }} />
+            <div className="bg-emerald-400 h-full rounded-full" style={{ width: `${ml.probability ?? 0}%` }} />
           </div>
           <div className="text-[10px] text-gray-500 mt-1 flex justify-between">
             <span>XGBoost Acc</span>
-            <span className="text-emerald-400">{ml.accuracy || "68.4%"}</span>
+            <span className="text-emerald-400">{ml.accuracy ?? "LIVE"}</span>
           </div>
         </div>
 
@@ -165,10 +165,10 @@ export default function ZoneB_AgentCommittee({ committeeData = {} }) {
         <div className="bg-[#0f1120] border border-[#1e2238] rounded-lg p-2.5 hover:border-violet-500/40 transition-colors">
           <div className="flex items-center justify-between text-[10px] text-gray-400 mb-1">
             <span className="text-violet-400 font-bold">08 OPTIMIZER</span>
-            <span className="text-emerald-400 font-semibold">{opt.win_rate || "58.4%"}</span>
+            <span className="text-emerald-400 font-semibold">{opt.win_rate ?? "Active"}</span>
           </div>
           <div className="text-white font-semibold text-xs mt-0.5">
-            Pruned {opt.pruned || 14} Losers
+            Pruned {opt.pruned ?? 0} Losers
           </div>
           <div className="text-[10px] text-gray-500 mt-1 flex justify-between">
             <span>30D Backtest</span>

@@ -5,6 +5,7 @@ Pulls sentiment from News, Reddit, Twitter, and Crypto sources.
 Combines scores using weighted averages defined in config.
 """
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, Any
 from src.agents.sentiment_sources import SentimentSourceRegistry
 from src import config
@@ -15,42 +16,50 @@ import src.agents.sentiment_sources.reddit_source
 import src.agents.sentiment_sources.twitter_source
 import src.agents.sentiment_sources.coingecko_source
 
+
 def analyze(symbol: str, market_type: str = "indian") -> Dict[str, Any]:
     """
     Main entry point for Agent 2.
-    Queries all registered sources and computes a weighted final score.
+    Queries all registered sources concurrently and computes a weighted final score.
     """
     print(f"   → Agent 2: Gathering sentiment from multi-source network...")
-    
-    sources = SentimentSourceRegistry.get_all()
+
+    active_sources = [
+        source
+        for source in SentimentSourceRegistry.get_all()
+        if not (source.category == "community" and market_type != "crypto")
+    ]
     results = []
-    
-    # Store aggregated scores by category to apply weights
+
     category_scores = {}
     category_counts = {}
-    
-    for source in sources:
-        # Skip crypto-only sources for Indian stocks
-        if source.category == "community" and market_type != "crypto":
-            continue
-            
-        print(f"      - Polling {source.name}...")
-        res = source.evaluate(symbol, market_type)
-        results.append(res)
-        
-        # Skip sources that returned no live data (score=None)
-        # This prevents phantom 50.0 neutrals from diluting the consensus.
-        if res.get("score") is None:
-            print(f"        ⚠️ {source.name}: No live data — excluded from scoring.")
-            continue
-        
-        cat = res["category"]
-        if cat not in category_scores:
-            category_scores[cat] = 0.0
-            category_counts[cat] = 0
-            
-        category_scores[cat] += res["score"]
-        category_counts[cat] += 1
+
+    if active_sources:
+        with ThreadPoolExecutor(max_workers=min(4, len(active_sources))) as pool:
+            futures = {
+                pool.submit(source.evaluate, symbol, market_type): source
+                for source in active_sources
+            }
+            for future in as_completed(futures):
+                source = futures[future]
+                try:
+                    res = future.result(timeout=6.0)
+                except Exception as e:
+                    res = {
+                        "score": None,
+                        "source": source.name,
+                        "category": source.category,
+                        "data_points": 0,
+                        "status": f"TIMEOUT: {e}",
+                    }
+                results.append(res)
+
+                if res.get("score") is None:
+                    continue
+
+                cat = res["category"]
+                category_scores[cat] = category_scores.get(cat, 0.0) + res["score"]
+                category_counts[cat] = category_counts.get(cat, 0) + 1
 
     # Average scores within each category
     final_category_scores = {}

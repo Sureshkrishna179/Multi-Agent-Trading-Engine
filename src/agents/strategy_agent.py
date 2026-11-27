@@ -212,7 +212,7 @@ def compute_trade_levels(
     Uses ATR-based levels if available, else percentage-based.
     """
     action = signal.get("action", "HOLD")
-    if action == "HOLD":
+    if action == "HOLD" or not current_price or current_price <= 0:
         return {"entry_price": None, "stop_loss": None, "take_profit": None, "risk_reward_ratio": None}
 
     if atr and atr > 0:
@@ -223,22 +223,22 @@ def compute_trade_levels(
         tp_distance = current_price * config.DEFAULT_TP_PERCENT
 
     if action == "BUY":
-        sl = round(current_price - sl_distance, 4)
-        tp = round(current_price + tp_distance, 4)
+        sl_raw = max(1e-10, current_price - sl_distance)
+        tp_raw = current_price + tp_distance
     elif action == "SELL":
-        sl = round(current_price + sl_distance, 4)
-        tp = round(current_price - tp_distance, 4)
+        sl_raw = current_price + sl_distance
+        tp_raw = max(1e-10, current_price - tp_distance)
     else:
         return {"entry_price": None, "stop_loss": None, "take_profit": None, "risk_reward_ratio": None}
 
-    risk = abs(current_price - sl)
-    reward = abs(tp - current_price)
+    risk = abs(current_price - sl_raw)
+    reward = abs(tp_raw - current_price)
     rr = round(reward / risk, 2) if risk > 0 else 0
 
     return {
-        "entry_price": round(current_price, 4),
-        "stop_loss": sl,
-        "take_profit": tp,
+        "entry_price": config.round_price(current_price),
+        "stop_loss": config.round_price(sl_raw),
+        "take_profit": config.round_price(tp_raw),
         "risk_reward_ratio": rr,
     }
 
@@ -264,13 +264,12 @@ def analyze(
     symbol = technical_data.get("symbol", "")
     atr = technical_data.get("indicators", {}).get("atr_14")
 
-    # If df not provided, we can't run the 111-strategy engine
-    # Fall back to basic signal from technical/sentiment scores
-    if df is None or df.empty:
+    # Fallback to HOLD if dataframe or valid price is unavailable
+    if df is None or df.empty or not current_price or current_price <= 0:
         return {
             "agent": "Strategy Engine (Agent 3)",
             "symbol": symbol,
-            "current_price": round(current_price, 4),
+            "current_price": config.round_price(current_price),
             "action": "HOLD",
             "confidence": 0.0,
             "strategy": "NO_DATA",
@@ -282,7 +281,7 @@ def analyze(
         }
 
     # Step 1: Extend indicators (ADX for regime classification)
-    df = _compute_extended_indicators(df)
+    df = _compute_extended_indicators(df.copy())
 
     # Step 2: Classify market regime
     regime = classify_market_regime(df, sentiment_data)
@@ -303,7 +302,7 @@ def analyze(
     payload = {
         "agent": "Strategy Engine (Agent 3) — 111 Strategies",
         "symbol": symbol,
-        "current_price": round(current_price, 4),
+        "current_price": config.round_price(current_price),
         "market_regime": regime.value,
         "strategies_registered": StrategyRegistry.count(),
         "strategies_scanned": confluence["total_scanned"],

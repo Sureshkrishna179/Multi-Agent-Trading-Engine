@@ -71,14 +71,18 @@ def analyze(symbol: str, market_type: str = "indian") -> dict:
         score = max(-1.0, min(1.0, score))
         
         label = "FAIRLY_VALUED"
+        recommendation = "HOLD"
         if score > 0.4:
             label = "UNDERVALUED"
+            recommendation = "BUY"
         elif score < -0.4:
             label = "OVERVALUED"
-            
+            recommendation = "SELL"
+
         return {
             "score": score,
             "label": label,
+            "recommendation": recommendation,
             "reasoning": "; ".join(reasons) if reasons else "No clear fundamental signals",
             "metrics": {
                 "pe_ratio": pe_ratio,
@@ -87,12 +91,13 @@ def analyze(symbol: str, market_type: str = "indian") -> dict:
                 "eps": eps
             }
         }
-        
+
     except Exception as e:
         print(f"Error fetching fundamentals: {e}")
         return {
             "score": 0.0,
             "label": "UNKNOWN",
+            "recommendation": "HOLD",
             "reasoning": f"Fundamental API error: {e}",
             "metrics": {}
         }

@@ -1,23 +1,35 @@
+# Multi-stage Dockerfile for Render & Docker Compose deployment
+FROM node:20-alpine AS frontend-builder
+
+WORKDIR /frontend
+COPY frontend/package*.json ./
+RUN npm ci --silent
+COPY frontend/ ./
+RUN npm run build
+
+
 FROM python:3.12-slim
 
 WORKDIR /app
 
-# Install system dependencies
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PORT=8000
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
     curl \
-    git \
     && rm -rf /var/lib/apt/lists/*
 
-# Install python dependencies
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy application code including prebuilt React frontend in frontend/dist
-COPY . .
+COPY src/ ./src/
+COPY scripts/ ./scripts/
+COPY daemon.py .env.example ./
+COPY --from=frontend-builder /frontend/dist ./frontend/dist
 
-# Expose FastAPI port (8000) and Streamlit fallback (8501)
-EXPOSE 8000 8501
+RUN mkdir -p /app/.cache
 
-# Default command: Runs the FastAPI server serving the React Terminal UI & WebSocket
-CMD ["python", "src/api_server.py"]
+EXPOSE 8000
+
+CMD ["sh", "-c", "uvicorn src.api_server:app --host 0.0.0.0 --port ${PORT:-8000}"]

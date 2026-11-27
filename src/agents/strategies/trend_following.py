@@ -341,14 +341,14 @@ class HullMA(BaseStrategy):
         diff = 2 * wma_half - wma_full
         hull = diff.rolling(sqrt_period).mean()
 
-        if len(hull.dropna()) < 2:
+        if len(hull.dropna()) < 3:
             return self._not_triggered()
 
-        curr, prev = hull.iloc[-1], hull.iloc[-2]
-        if pd.notna(curr) and pd.notna(prev):
-            if curr > prev and prev <= hull.iloc[-3] if len(hull.dropna()) > 2 and pd.notna(hull.iloc[-3]) else False:
+        curr, prev, prev2 = hull.iloc[-1], hull.iloc[-2], hull.iloc[-3]
+        if pd.notna(curr) and pd.notna(prev) and pd.notna(prev2):
+            if curr > prev and prev <= prev2:
                 return self._triggered("BUY", 0.7, "Hull MA turned upward — early trend change")
-            if curr < prev and prev >= hull.iloc[-3] if len(hull.dropna()) > 2 and pd.notna(hull.iloc[-3]) else False:
+            if curr < prev and prev >= prev2:
                 return self._triggered("SELL", 0.7, "Hull MA turned downward — early trend change")
         return self._not_triggered()
 
@@ -390,7 +390,7 @@ class AroonIndicator(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 26:
             return self._not_triggered()
-        aroon = ta.trend.AroonIndicator(df["close"], window=25)
+        aroon = ta.trend.AroonIndicator(df["high"], df["low"], window=25)
         up = aroon.aroon_up().iloc[-1]
         down = aroon.aroon_down().iloc[-1]
         if pd.isna(up) or pd.isna(down):

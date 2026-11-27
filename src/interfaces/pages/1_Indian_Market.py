@@ -19,7 +19,7 @@ from src.interfaces.terminal_ui import (
 st.set_page_config(page_title="Indian Market Terminal", page_icon="🇮🇳", layout="wide")
 inject_css()
 
-render_terminal_header("Indian Market Terminal", "NSE · BSE · 15 Nifty Heavyweights")
+render_terminal_header("Indian Market Terminal", "NSE · BSE · 50 Nifty Equities")
 
 # ── Portfolio Hero ──
 portfolio = risk_executor_agent.get_portfolio_status("indian")

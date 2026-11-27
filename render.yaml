@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: multi-agent-trading-engine
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: EXECUTION_MODE
+        value: PAPER
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: DEFAULT_CAPITAL_INR
+        value: "100000"
+      - key: DEFAULT_CAPITAL_USD
+        value: "10000"
+      - key: MAX_RISK_PER_TRADE
+        value: "0.02"

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { createChart, ColorType, LineStyle } from 'lightweight-charts';
 import { BarChart3, TrendingUp, TrendingDown, Clock, ShieldCheck, Crosshair, XCircle } from 'lucide-react';
+import { formatPrice, getPricePrecision } from '../utils/formatPrice';
 
 export default function ZoneA_Chart({
   candles = [],
@@ -84,17 +85,26 @@ export default function ZoneA_Chart({
   useEffect(() => {
     if (!seriesRef.current || !candles.length) return;
 
-    // Load Candlesticks
-    const formatted = candles
-      .map(c => ({
+    // Deduplicate by time & sort ascending for Lightweight Charts
+    const dedupMap = new Map();
+    candles.forEach(c => {
+      dedupMap.set(c.time, {
         time: c.time,
         open: c.open,
         high: c.high,
         low: c.low,
         close: c.close,
-      }))
-      .sort((a, b) => (a.time > b.time ? 1 : -1));
+      });
+    });
+    const formatted = Array.from(dedupMap.values()).sort((a, b) => (a.time > b.time ? 1 : -1));
 
+    const refPrice = formatted[formatted.length - 1]?.close || activeAsset?.price || 100;
+    seriesRef.current.applyOptions({
+      priceFormat: {
+        type: 'price',
+        ...getPricePrecision(refPrice),
+      },
+    });
     seriesRef.current.setData(formatted);
 
     // Clear existing price lines
@@ -116,7 +126,7 @@ export default function ZoneA_Chart({
         lineWidth: 2,
         lineStyle: LineStyle.Solid,
         axisLabelVisible: true,
-        title: `ENTRY ${currency}${selectedTrade.entry.toFixed(2)}`,
+        title: `ENTRY ${currency}${formatPrice(selectedTrade.entry)}`,
       });
       priceLinesRef.current.push(entryLine);
 
@@ -128,7 +138,7 @@ export default function ZoneA_Chart({
           lineWidth: 2,
           lineStyle: LineStyle.Dashed,
           axisLabelVisible: true,
-          title: `ATR SL ${currency}${selectedTrade.sl.toFixed(2)} (-2% MAX RISK)`,
+          title: `ATR SL ${currency}${formatPrice(selectedTrade.sl)} (-2% MAX RISK)`,
         });
         priceLinesRef.current.push(slLine);
       }
@@ -141,7 +151,7 @@ export default function ZoneA_Chart({
           lineWidth: 2,
           lineStyle: LineStyle.Dashed,
           axisLabelVisible: true,
-          title: `TAKE-PROFIT ${currency}${selectedTrade.tp.toFixed(2)} (${selectedTrade.rr || "1:2 R:R"})`,
+          title: `TAKE-PROFIT ${currency}${formatPrice(selectedTrade.tp)} (${selectedTrade.rr || "1:2 R:R"})`,
         });
         priceLinesRef.current.push(tpLine);
       }
@@ -154,7 +164,7 @@ export default function ZoneA_Chart({
           position: selectedTrade.side === "LONG" ? "belowBar" : "aboveBar",
           color: selectedTrade.side === "LONG" ? "#22c55e" : "#ef4444",
           shape: selectedTrade.side === "LONG" ? "arrowUp" : "arrowDown",
-          text: `BOT ${selectedTrade.side} @ ${currency}${selectedTrade.entry.toFixed(2)}`,
+          text: `BOT ${selectedTrade.side} @ ${currency}${formatPrice(selectedTrade.entry)}`,
         }
       ]);
     } else {
@@ -201,11 +211,11 @@ export default function ZoneA_Chart({
         <div className="flex items-center space-x-4 font-mono">
           <div className="text-right">
             <div className="text-lg font-bold text-white tracking-tight">
-              {currency}{activeAsset?.price ? activeAsset.price.toLocaleString(undefined, { minimumFractionDigits: 2 }) : "2,984.50"}
+              {currency}{formatPrice(activeAsset?.price ?? latest?.close ?? 0)}
             </div>
             <div className={`text-xs font-semibold flex items-center justify-end space-x-0.5 ${isPositive ? 'text-emerald-400' : 'text-rose-400'}`}>
               {isPositive ? <TrendingUp className="w-3.5 h-3.5" /> : <TrendingDown className="w-3.5 h-3.5" />}
-              <span>{isPositive ? '+' : ''}{(activeAsset?.change || 1.84).toFixed(2)}%</span>
+              <span>{isPositive ? '+' : ''}{(activeAsset?.change ?? 0).toFixed(2)}%</span>
             </div>
           </div>
 
@@ -224,9 +234,9 @@ export default function ZoneA_Chart({
             <Crosshair className="w-4 h-4 text-cyan-400 animate-spin" />
             <span>
               AUDITING POSITION: <strong>{selectedTrade.symbol}</strong> ({selectedTrade.side}) · 
-              Entry: <strong className="text-white">{currency}{selectedTrade.entry.toFixed(2)}</strong> · 
-              SL: <strong className="text-rose-400">{currency}{selectedTrade.sl?.toFixed(2) || "None"}</strong> · 
-              TP: <strong className="text-emerald-400">{currency}{selectedTrade.tp?.toFixed(2) || "None"}</strong>
+              Entry: <strong className="text-white">{currency}{selectedTrade.entry > 0 ? formatPrice(selectedTrade.entry) : "N/A"}</strong> · 
+              SL: <strong className="text-rose-400">{selectedTrade.sl > 0 ? `${currency}${formatPrice(selectedTrade.sl)}` : "None"}</strong> · 
+              TP: <strong className="text-emerald-400">{selectedTrade.tp > 0 ? `${currency}${formatPrice(selectedTrade.tp)}` : "None"}</strong>
             </span>
           </div>
           <button

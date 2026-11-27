@@ -6,7 +6,7 @@ A Judge then weighs the arguments to finalize the trade decision.
 Uses Google Gemini API with multi-model fallback and direct REST backup.
 """
 
-import os
+import re
 import json
 import urllib.request
 import urllib.error
@@ -30,9 +30,14 @@ GEMINI_MODELS = [
 
 def _format_context(tech_data, sent_data, strat_data, fund_data):
     """Formats all agent data into a readable string for the LLM."""
+    tech_data = tech_data or {}
+    sent_data = sent_data or {}
+    strat_data = strat_data or {}
+    fund_data = fund_data or {}
     indicators = tech_data.get('indicators', {}) if isinstance(tech_data, dict) else {}
     rsi_val = indicators.get('rsi_14', 'N/A')
     macd_val = indicators.get('macd_histogram', 'N/A')
+    strat_conf = float(strat_data.get('confidence') or 0)
 
     return f"""
     --- Technicals (Agent 1) ---
@@ -51,13 +56,13 @@ def _format_context(tech_data, sent_data, strat_data, fund_data):
     Summary: {sent_data.get('narrative_summary', 'N/A')}
 
     --- Strategy Confluence (Agent 3) ---
-    Action Proposed: {strat_data.get('action', 'N/A')} (Confidence: {strat_data.get('confidence', 0):.0%})
+    Action Proposed: {strat_data.get('action', 'N/A')} (Confidence: {strat_conf:.0%})
     Confluence: BUY={strat_data.get('confluence_buy', 0)} | SELL={strat_data.get('confluence_sell', 0)}
     Reasoning: {strat_data.get('reasoning', 'N/A')}
     """
 
 
-def _call_gemini_rest(prompt: str, api_key: str) -> str:
+def _call_gemini_rest(prompt: str, api_key: str) -> tuple[str, str]:
     """Direct HTTP fallback to Google Generative Language REST API."""
     last_err = None
     for model in GEMINI_MODELS:
@@ -71,7 +76,7 @@ def _call_gemini_rest(prompt: str, api_key: str) -> str:
                 if candidates:
                     parts = candidates[0].get("content", {}).get("parts", [])
                     if parts and "text" in parts[0]:
-                        return parts[0]["text"]
+                        return parts[0]["text"], model
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="ignore")
             last_err = f"{model} HTTP {e.code}: {err_body[:120]}"
@@ -83,7 +88,7 @@ def _call_gemini_rest(prompt: str, api_key: str) -> str:
     raise RuntimeError(f"All Gemini models failed via REST. Last error: {last_err}")
 
 
-def _call_gemini(prompt: str, api_key: str) -> str:
+def _call_gemini(prompt: str, api_key: str) -> tuple[str, str]:
     """Calls Gemini using google-genai SDK if available, or falls back to REST."""
     if GENAI_SDK_AVAILABLE:
         try:
@@ -95,14 +100,19 @@ def _call_gemini(prompt: str, api_key: str) -> str:
                         contents=prompt,
                     )
                     if response and getattr(response, "text", None):
-                        return response.text
+                        return response.text, model_name
                 except Exception:
                     continue
         except Exception:
             pass
 
-    # Direct REST API call
     return _call_gemini_rest(prompt, api_key)
+
+
+def _strip_md(text: str) -> str:
+    text = re.sub(r"[*`]+", "", text)
+    text = re.sub(r"(?<!\w)_+|_+(?!\w)", "", text)
+    return text.strip()
 
 
 def debate(symbol: str, tech_data: dict, sent_data: dict, strat_data: dict, fund_data: dict) -> dict:
@@ -110,6 +120,7 @@ def debate(symbol: str, tech_data: dict, sent_data: dict, strat_data: dict, fund
     Runs the Bull vs Bear debate.
     """
     print(f"\n⚖️ Agent 6: Commencing Bull vs Bear Debate for {symbol}...")
+    strat_data = strat_data or {}
 
     if not config.GEMINI_API_KEY:
         print("   ⚠️ Gemini API key not found. Skipping debate.")
@@ -119,7 +130,8 @@ def debate(symbol: str, tech_data: dict, sent_data: dict, strat_data: dict, fund
             "judge_decision": strat_data.get("action", "HOLD"),
             "judge_reasoning": "Debate skipped due to missing API key.",
             "final_action": strat_data.get("action", "HOLD"),
-            "final_confidence": strat_data.get("confidence", 0),
+            "final_confidence": float(strat_data.get("confidence") or 0),
+            "model_used": "Fallback",
         }
 
     context = _format_context(tech_data, sent_data, strat_data, fund_data)
@@ -148,27 +160,30 @@ def debate(symbol: str, tech_data: dict, sent_data: dict, strat_data: dict, fund
     """
 
     try:
-        text = _call_gemini(prompt, config.GEMINI_API_KEY)
+        raw_text, model_used = _call_gemini(prompt, config.GEMINI_API_KEY)
+        clean_text = _strip_md(raw_text)
 
-        # Parse the structured response
-        bull = text.split("BULL CASE:")[1].split("BEAR CASE:")[0].strip() if "BULL CASE:" in text else "N/A"
-        bear = text.split("BEAR CASE:")[1].split("JUDGE:")[0].strip() if "BEAR CASE:" in text else "N/A"
-        judge = text.split("JUDGE:")[1].split("FINAL_ACTION:")[0].strip() if "JUDGE:" in text else "N/A"
+        bull_m = re.search(r"BULL\s+CASE:\s*(.*?)(?=BEAR\s+CASE:|$)", clean_text, re.S | re.I)
+        bear_m = re.search(r"BEAR\s+CASE:\s*(.*?)(?=JUDGE:|$)", clean_text, re.S | re.I)
+        judge_m = re.search(r"JUDGE:\s*(.*?)(?=FINAL[\s_]*ACTION:|$)", clean_text, re.S | re.I)
+        action_m = re.search(r"FINAL[\s_]*ACTION:\s*(BUY|SELL|HOLD)", clean_text, re.I)
+        conf_m = re.search(r"FINAL[\s_]*CONFIDENCE:\s*([0-9]+(?:\.[0-9]+)?)", clean_text, re.I)
 
-        action_line = [line for line in text.split('\n') if "FINAL_ACTION:" in line]
-        conf_line = [line for line in text.split('\n') if "FINAL_CONFIDENCE:" in line]
-
-        final_action = action_line[0].split(":")[1].strip() if action_line else strat_data.get("action", "HOLD")
+        bull = bull_m.group(1).strip() if bull_m else "N/A"
+        bear = bear_m.group(1).strip() if bear_m else "N/A"
+        judge = judge_m.group(1).strip() if judge_m else "N/A"
+        final_action = action_m.group(1).upper() if action_m else strat_data.get("action", "HOLD")
 
         try:
-            final_conf = float(conf_line[0].split(":")[1].strip()) if conf_line else strat_data.get("confidence", 0)
+            final_conf = float(conf_m.group(1)) if conf_m else float(strat_data.get("confidence") or 0)
+            final_conf = max(0.0, min(1.0, final_conf))
         except Exception:
-            final_conf = strat_data.get("confidence", 0)
+            final_conf = float(strat_data.get("confidence") or 0)
 
         print(f"   🐂 Bull: {bull[:80]}...")
         print(f"   🐻 Bear: {bear[:80]}...")
         print(f"   🏛️ Judge: {judge[:80]}...")
-        print(f"   ✅ Final Action: {final_action} (Conf: {final_conf})")
+        print(f"   ✅ Final Action: {final_action} (Conf: {final_conf}, Model: {model_used})")
 
         return {
             "bull_case": bull,
@@ -177,6 +192,7 @@ def debate(symbol: str, tech_data: dict, sent_data: dict, strat_data: dict, fund
             "judge_reasoning": judge,
             "final_action": final_action,
             "final_confidence": final_conf,
+            "model_used": model_used,
         }
 
     except Exception as e:
@@ -187,5 +203,6 @@ def debate(symbol: str, tech_data: dict, sent_data: dict, strat_data: dict, fund
             "judge_decision": "Error",
             "judge_reasoning": str(e),
             "final_action": strat_data.get("action", "HOLD"),
-            "final_confidence": strat_data.get("confidence", 0),
+            "final_confidence": float(strat_data.get("confidence") or 0),
+            "model_used": "Fallback",
         }

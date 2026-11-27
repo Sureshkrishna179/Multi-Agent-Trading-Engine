@@ -6,44 +6,68 @@ using the CCXT library, which provides a unified API across 100+ exchanges
 (Binance, Delta Exchange India, Bybit, KuCoin, etc.).
 """
 
+import threading
 import ccxt
 import pandas as pd
 from datetime import datetime, timedelta, timezone
 from src import config
 
+_EXCHANGE_CACHE: dict[str, ccxt.Exchange] = {}
+_EXCHANGE_FAILURES: dict[str, float] = {}
+_EXCHANGE_LOCK = threading.Lock()
+FALLBACK_EXCHANGES = ["kucoin", "okx", "gateio", "bybit", "kraken"]
+
 
 def _get_exchange(exchange_name: str = "kucoin") -> ccxt.Exchange:
     """
-    Initialize and return a CCXT exchange instance.
-
-    Args:
-        exchange_name: Exchange identifier (e.g. "binance", "delta", "bybit").
-
-    Returns:
-        Configured CCXT exchange object.
+    Initialize (and cache) a CCXT exchange instance with markets pre-loaded.
     """
-    exchange_map = {
-        "binance": ccxt.binance,
-        "bybit": ccxt.bybit,
-        "kucoin": ccxt.kucoin,
-    }
+    key = exchange_name.lower()
+    with _EXCHANGE_LOCK:
+        if key in _EXCHANGE_CACHE:
+            return _EXCHANGE_CACHE[key]
 
-    exchange_class = exchange_map.get(exchange_name.lower(), ccxt.binance)
+        exchange_map = {
+            "binance": ccxt.binance,
+            "bybit": ccxt.bybit,
+            "kucoin": ccxt.kucoin,
+            "okx": ccxt.okx,
+            "gateio": ccxt.gateio,
+            "kraken": ccxt.kraken,
+        }
 
-    # Use API keys if available (for live execution), otherwise public-only
-    api_key = ""
-    api_secret = ""
+        exchange_class = exchange_map.get(key, ccxt.kucoin)
 
-    if exchange_name.lower() == "binance":
-        api_key = config.BINANCE_API_KEY
-        api_secret = config.BINANCE_API_SECRET
+        api_key = ""
+        api_secret = ""
+        if key == "binance":
+            api_key = config.BINANCE_API_KEY
+            api_secret = config.BINANCE_API_SECRET
 
-    exchange_config = {"enableRateLimit": True}
-    if api_key and api_secret:
-        exchange_config["apiKey"] = api_key
-        exchange_config["secret"] = api_secret
+        exchange_config = {"enableRateLimit": True, "timeout": 5000}
+        if api_key and api_secret:
+            exchange_config["apiKey"] = api_key
+            exchange_config["secret"] = api_secret
 
-    return exchange_class(exchange_config)
+        instance = exchange_class(exchange_config)
+        instance.load_markets()
+        _EXCHANGE_CACHE[key] = instance
+        return instance
+
+
+def _candidate_exchanges(primary: str) -> list[str]:
+    import time
+    now = time.time()
+    ordered = [primary.lower()] + [ex for ex in FALLBACK_EXCHANGES if ex != primary.lower()]
+    # Skip exchanges that had connection-level failures in the last 5 minutes
+    active = [ex for ex in ordered if now - _EXCHANGE_FAILURES.get(ex, 0) > 300]
+    return active or ordered
+
+
+def _mark_exchange_failure(ex_name: str, err: Exception):
+    import time
+    if isinstance(err, (ccxt.NetworkError, ccxt.ExchangeNotAvailable, ccxt.RequestTimeout)):
+        _EXCHANGE_FAILURES[ex_name] = time.time()
 
 
 def fetch_ohlcv(
@@ -54,29 +78,26 @@ def fetch_ohlcv(
 ) -> pd.DataFrame:
     """
     Fetch historical OHLCV data for a crypto trading pair.
-
-    Args:
-        symbol: Trading pair (e.g. "BTC/USDT", "ETH/USDT").
-        exchange_name: Exchange to fetch from (default: "kucoin").
-        timeframe: Candle interval — "1d", "4h", "1h", "15m", "5m".
-        limit: Number of candles to fetch (max varies by exchange).
-
-    Returns:
-        DataFrame with columns: open, high, low, close, volume, indexed by datetime.
+    Falls back across public exchanges if the primary exchange fails or blocks a region.
     """
-    exchange = _get_exchange(exchange_name)
+    last_err = None
+    for ex_name in _candidate_exchanges(exchange_name):
+        try:
+            exchange = _get_exchange(ex_name)
+            if getattr(exchange, "symbols", None) and symbol not in exchange.symbols:
+                continue
+            raw = exchange.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
+            if raw:
+                df = pd.DataFrame(raw, columns=["timestamp", "open", "high", "low", "close", "volume"])
+                df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
+                df.set_index("timestamp", inplace=True)
+                return df
+        except Exception as e:
+            _mark_exchange_failure(ex_name, e)
+            last_err = e
+            continue
 
-    # Fetch OHLCV candles: returns [[timestamp, O, H, L, C, V], ...]
-    raw = exchange.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
-
-    if not raw:
-        raise ValueError(f"No OHLCV data returned for {symbol} on {exchange_name}.")
-
-    df = pd.DataFrame(raw, columns=["timestamp", "open", "high", "low", "close", "volume"])
-    df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
-    df.set_index("timestamp", inplace=True)
-
-    return df
+    raise ValueError(f"No OHLCV data returned for {symbol}: {last_err}")
 
 
 def get_current_price(
@@ -85,17 +106,23 @@ def get_current_price(
 ) -> float:
     """
     Get the latest ticker price for a crypto trading pair.
-
-    Args:
-        symbol: Trading pair (e.g. "BTC/USDT").
-        exchange_name: Exchange to query.
-
-    Returns:
-        Latest price as a float.
     """
-    exchange = _get_exchange(exchange_name)
-    ticker = exchange.fetch_ticker(symbol)
-    return float(ticker["last"])
+    last_err = None
+    for ex_name in _candidate_exchanges(exchange_name):
+        try:
+            exchange = _get_exchange(ex_name)
+            if getattr(exchange, "symbols", None) and symbol not in exchange.symbols:
+                continue
+            ticker = exchange.fetch_ticker(symbol)
+            price = ticker.get("last") or ticker.get("close")
+            if price is not None:
+                return float(price)
+        except Exception as e:
+            _mark_exchange_failure(ex_name, e)
+            last_err = e
+            continue
+
+    raise ValueError(f"Could not fetch price for {symbol}: {last_err}")
 
 
 def get_market_status() -> str:

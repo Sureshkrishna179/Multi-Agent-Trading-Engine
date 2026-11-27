@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 
 def fetch_ohlcv(
     symbol: str,
-    period_days: int = 60,
+    period_days: int = 120,
     interval: str = "1d",
 ) -> pd.DataFrame:
     """

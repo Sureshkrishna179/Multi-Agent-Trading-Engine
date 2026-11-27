@@ -28,7 +28,22 @@ class CoinGeckoSource(BaseSentimentSource):
             "ETH/USDT": "ethereum",
             "SOL/USDT": "solana",
             "BNB/USDT": "binancecoin",
-            "XRP/USDT": "ripple"
+            "XRP/USDT": "ripple",
+            "ADA/USDT": "cardano",
+            "AVAX/USDT": "avalanche-2",
+            "DOGE/USDT": "dogecoin",
+            "LINK/USDT": "chainlink",
+            "DOT/USDT": "polkadot",
+            "NEAR/USDT": "near",
+            "SUI/USDT": "sui",
+            "APT/USDT": "aptos",
+            "INJ/USDT": "injective-protocol",
+            "UNI/USDT": "uniswap",
+            "AAVE/USDT": "aave",
+            "SHIB/USDT": "shiba-inu",
+            "PEPE/USDT": "pepe",
+            "FIL/USDT": "filecoin",
+            "TRX/USDT": "tron",
         }
         
         cg_id = mapping.get(symbol)

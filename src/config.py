@@ -11,6 +11,21 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+def round_price(value: float | None) -> float:
+    """Round an asset price adaptively to preserve sub-cent crypto precision."""
+    if value is None:
+        return 0.0
+    val = float(value)
+    abs_val = abs(val)
+    if abs_val >= 10:
+        return round(val, 2)
+    if abs_val >= 0.1:
+        return round(val, 4)
+    if abs_val >= 0.001:
+        return round(val, 6)
+    return round(val, 8)
+
+
 # ── Execution Mode ──────────────────────────────────────────────
 EXECUTION_MODE = os.getenv("EXECUTION_MODE", "PAPER")  # "PAPER" or "LIVE"
 

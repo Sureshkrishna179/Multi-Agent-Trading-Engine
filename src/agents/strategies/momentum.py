@@ -336,7 +336,7 @@ class AwesomeOscillator(BaseStrategy):
         if len(df) < 34:
             return self._not_triggered()
         ao = ta.momentum.AwesomeOscillatorIndicator(df["high"], df["low"], window1=5, window2=34)
-        ao_val = ao.awesome_oscillators()
+        ao_val = ao.awesome_oscillator()
         curr, prev = ao_val.iloc[-1], ao_val.iloc[-2]
         if pd.notna(curr) and pd.notna(prev):
             if prev <= 0 and curr > 0:

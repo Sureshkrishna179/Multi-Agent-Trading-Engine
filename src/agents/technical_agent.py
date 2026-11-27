@@ -28,6 +28,7 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
     Returns:
         DataFrame with indicator columns appended.
     """
+    df = df.copy()
     close = df["close"]
     high = df["high"]
     low = df["low"]
@@ -65,6 +66,14 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
     df["atr"] = ta.volatility.AverageTrueRange(
         high=high, low=low, close=close, window=config.ATR_PERIOD
     ).average_true_range()
+
+    # ADX (14-period)
+    try:
+        df["adx"] = ta.trend.ADXIndicator(
+            high=high, low=low, close=close, window=config.RSI_PERIOD
+        ).adx()
+    except Exception:
+        df["adx"] = np.nan
 
     # Bollinger Bands (20-period, 2 std)
     bb_obj = ta.volatility.BollingerBands(
@@ -234,28 +243,44 @@ def analyze(df: pd.DataFrame, symbol: str = "") -> dict:
     Returns:
         Complete technical analysis payload (JSON-serializable dict).
     """
-    # Step 1: Compute all indicators
+    if df is None or df.empty:
+        return {
+            "agent": "Technical Observer (Agent 1)",
+            "symbol": symbol,
+            "latest_price": 0.0,
+            "indicators": {},
+            "trend": "SIDEWAYS",
+            "adx": None,
+            "breakout": {"breakout": False, "direction": "NONE"},
+            "candlestick_patterns": [],
+            "technical_score": 0.0,
+        }
+
+    # Step 1: Compute all indicators on a clean copy
     df = compute_indicators(df)
 
     # Step 2: Get the latest row for snapshot
     latest = df.iloc[-1]
+    adx_val = round(float(latest["adx"]), 2) if pd.notna(latest.get("adx")) else None
 
     # Step 3: Build the output payload
     payload = {
         "agent": "Technical Observer (Agent 1)",
         "symbol": symbol,
-        "latest_price": round(float(latest["close"]), 4),
+        "latest_price": config.round_price(latest["close"]),
+        "adx": adx_val,
         "indicators": {
             "rsi_14": round(float(latest["rsi"]), 2) if pd.notna(latest.get("rsi")) else None,
-            "sma_20": round(float(latest["sma_20"]), 4) if pd.notna(latest.get("sma_20")) else None,
-            "sma_50": round(float(latest["sma_50"]), 4) if pd.notna(latest.get("sma_50")) else None,
-            "sma_200": round(float(latest["sma_200"]), 4) if pd.notna(latest.get("sma_200")) else None,
-            "macd": round(float(latest["macd"]), 4) if pd.notna(latest.get("macd")) else None,
-            "macd_signal": round(float(latest["macd_signal"]), 4) if pd.notna(latest.get("macd_signal")) else None,
-            "macd_histogram": round(float(latest["macd_histogram"]), 4) if pd.notna(latest.get("macd_histogram")) else None,
-            "atr_14": round(float(latest["atr"]), 4) if pd.notna(latest.get("atr")) else None,
-            "bollinger_upper": round(float(latest["bb_upper"]), 4) if pd.notna(latest.get("bb_upper")) else None,
-            "bollinger_lower": round(float(latest["bb_lower"]), 4) if pd.notna(latest.get("bb_lower")) else None,
+            "adx_14": adx_val,
+            "sma_20": config.round_price(latest["sma_20"]) if pd.notna(latest.get("sma_20")) else None,
+            "sma_50": config.round_price(latest["sma_50"]) if pd.notna(latest.get("sma_50")) else None,
+            "sma_200": config.round_price(latest["sma_200"]) if pd.notna(latest.get("sma_200")) else None,
+            "macd": config.round_price(latest["macd"]) if pd.notna(latest.get("macd")) else None,
+            "macd_signal": config.round_price(latest["macd_signal"]) if pd.notna(latest.get("macd_signal")) else None,
+            "macd_histogram": config.round_price(latest["macd_histogram"]) if pd.notna(latest.get("macd_histogram")) else None,
+            "atr_14": config.round_price(latest["atr"]) if pd.notna(latest.get("atr")) else None,
+            "bollinger_upper": config.round_price(latest["bb_upper"]) if pd.notna(latest.get("bb_upper")) else None,
+            "bollinger_lower": config.round_price(latest["bb_lower"]) if pd.notna(latest.get("bb_lower")) else None,
         },
         "trend": determine_trend(df),
         "breakout": detect_breakout(df),

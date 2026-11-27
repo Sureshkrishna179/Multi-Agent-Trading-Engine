@@ -9,17 +9,26 @@ Caches results to disk so your local PC stays fast and cool!
 import os
 import json
 import time
+import threading
 import pandas as pd
 from src.agents.strategies import StrategyRegistry
+from src.agents import technical_agent
 
 CACHE_DIR = ".cache"
-CACHE_FILE = os.path.join(CACHE_DIR, "optimizer_cache.json")
 CACHE_TTL = 24 * 3600  # 24 hours — backtests run once a day, not every scan
+_OPT_LOCK = threading.Lock()
 
-def _load_cache() -> dict | None:
-    if os.path.exists(CACHE_FILE):
+
+def _cache_file(market_type: str) -> str:
+    clean_market = "indian" if market_type == "indian" else ("crypto" if market_type == "crypto" else "default")
+    return os.path.join(CACHE_DIR, f"optimizer_cache_{clean_market}.json")
+
+
+def _load_cache(market_type: str = "default") -> dict | None:
+    filepath = _cache_file(market_type)
+    if os.path.exists(filepath):
         try:
-            with open(CACHE_FILE, "r") as f:
+            with open(filepath, "r", encoding="utf-8") as f:
                 data = json.load(f)
             if time.time() - data.get("timestamp", 0) < CACHE_TTL:
                 return data
@@ -27,82 +36,98 @@ def _load_cache() -> dict | None:
             pass
     return None
 
-def _save_cache(data: dict):
+
+def _save_cache(data: dict, market_type: str = "default"):
     os.makedirs(CACHE_DIR, exist_ok=True)
     data["timestamp"] = time.time()
     try:
-        with open(CACHE_FILE, "w") as f:
+        with open(_cache_file(market_type), "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
     except Exception as e:
         print(f"   ⚠️ Could not save optimizer cache: {e}")
 
-def prune_strategies(df: pd.DataFrame, force_retest: bool = False) -> dict:
+
+def prune_strategies(
+    df: pd.DataFrame,
+    market_type: str = "default",
+    force_retest: bool = False,
+) -> dict:
     """
-    Evaluates all registered strategies on the last 30 days of data.
-    Prunes (blacklists) strategies that are failing in the current market conditions.
-    Uses disk caching to keep CPU usage at 0% on repeat runs!
+    Evaluates all registered strategies on the recent historical window.
+    Prunes (blacklists) strategies that lose >50% over >=3 triggered signals.
+    Uses per-market disk caching to keep repeat scan overhead near zero.
     """
-    print(f"\n⚙️ Agent 8: Running The Alpha Optimizer...")
-    
-    # 1. Check Cache First
-    if not force_retest:
-        cached = _load_cache()
-        if cached:
-            print("   ⚡ Using Cached Optimizer Results (0% CPU).")
-            StrategyRegistry.set_blacklist(cached.get("blacklist", []))
-            return cached["result"]
+    print(f"\n⚙️ Agent 8: Running The Alpha Optimizer ({market_type})...")
 
-    if len(df) < 40:
-        print("   ⚠️ Not enough data to run historical optimizer.")
-        return {"scanned": 0, "pruned": 0, "active": len(StrategyRegistry.get_all())}
-        
-    strategies = StrategyRegistry.get_all()
-    print(f"   - Testing {len(strategies)} strategies on historical 30-day window...")
-    
-    win_counts = {s.name: 0 for s in strategies}
-    signal_counts = {s.name: 0 for s in strategies}
-    
-    test_range = range(len(df) - 30, len(df) - 1)
-    
-    for i in test_range:
-        window_df = df.iloc[:i+1]
-        current_price = window_df.iloc[-1]['close']
-        next_price = df.iloc[i+1]['close']
-        
-        actual_move = 1 if next_price > current_price else -1
-        
-        for strategy in strategies:
-            try:
-                signal, _ = strategy.generate_signals(window_df, current_price)
-                if signal != 0:
-                    signal_counts[strategy.name] += 1
-                    if signal == actual_move:
-                        win_counts[strategy.name] += 1
-            except Exception:
-                pass
+    with _OPT_LOCK:
+        total_registered = StrategyRegistry.count()
 
-    # Evaluate win rates and blacklist losers
-    blacklist = []
-    
-    for s in strategies:
-        total = signal_counts[s.name]
-        if total > 2:
-            win_rate = win_counts[s.name] / total
-            if win_rate < 0.50:
-                blacklist.append(s.name)
-                
-    # Update the Registry with the blacklist
-    StrategyRegistry.set_blacklist(blacklist)
-    
-    result = {
-        "total_tested": len(strategies),
-        "pruned": len(blacklist),
-        "active_alpha_strategies": len(strategies) - len(blacklist),
-        "blacklist": blacklist
-    }
+        if not force_retest:
+            cached = _load_cache(market_type)
+            if cached:
+                print("   ⚡ Using Cached Optimizer Results (0% CPU).")
+                StrategyRegistry.set_blacklist(cached.get("blacklist", []))
+                return cached["result"]
 
-    # Save to Cache
-    _save_cache({"blacklist": blacklist, "result": result})
-    
-    print(f"   ✅ Optimizer Complete: Pruned {len(blacklist)} unprofitable strategies.")
-    return result
+        if df is None or len(df) < 40:
+            print("   ⚠️ Not enough data to run historical optimizer.")
+            return {
+                "total_tested": total_registered,
+                "pruned": 0,
+                "active_alpha_strategies": total_registered,
+                "blacklist": [],
+            }
+
+        # Ensure all strategy modules are registered and compute indicators on a clean copy
+        from src.agents import strategy_agent  # noqa: F401
+        enriched_df = technical_agent.compute_indicators(df.copy())
+
+        # Instantiate ALL registered strategies directly so previously pruned strategies can recover
+        strategies = [cls() for cls in StrategyRegistry._strategies.values()]
+        total_strategies = len(strategies)
+        print(f"   - Testing {total_strategies} strategies on historical window...")
+
+        win_counts = {s.name: 0 for s in strategies}
+        signal_counts = {s.name: 0 for s in strategies}
+
+        lookback = min(20, max(5, len(enriched_df) - 21))
+        test_start = len(enriched_df) - lookback - 1
+
+        for i in range(test_start, len(enriched_df) - 1):
+            window_df = enriched_df.iloc[:i + 1]
+            current_price = window_df.iloc[-1]["close"]
+            next_price = enriched_df.iloc[i + 1]["close"]
+            actual_move = 1 if next_price > current_price else -1
+
+            for strategy in strategies:
+                try:
+                    sig = strategy.evaluate(window_df)
+                    if sig.triggered and sig.signal in ("BUY", "SELL"):
+                        vote = 1 if sig.signal == "BUY" else -1
+                        signal_counts[strategy.name] += 1
+                        if vote == actual_move:
+                            win_counts[strategy.name] += 1
+                except Exception:
+                    pass
+
+        blacklist = []
+        for s in strategies:
+            total = signal_counts[s.name]
+            if total >= 3:
+                win_rate = win_counts[s.name] / total
+                if win_rate < 0.50:
+                    blacklist.append(s.name)
+
+        StrategyRegistry.set_blacklist(blacklist)
+
+        result = {
+            "total_tested": total_strategies,
+            "pruned": len(blacklist),
+            "active_alpha_strategies": total_strategies - len(blacklist),
+            "blacklist": blacklist,
+        }
+
+        _save_cache({"blacklist": blacklist, "result": result}, market_type=market_type)
+
+        print(f"   ✅ Optimizer Complete: Pruned {len(blacklist)} unprofitable strategies.")
+        return result

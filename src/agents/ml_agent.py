@@ -230,9 +230,14 @@ def analyze(df: pd.DataFrame, symbol: str, force_retrain: bool = False) -> dict:
 
     # ── Step 4: Fallback — Train On-The-Fly ──
     if model is None:
+        df_train = df_ml.iloc[:-1]
+        if len(df_train) < 15 or df_train["target"].nunique() < 2:
+            print("   ⚠️ Insufficient class variance for on-the-fly ML training.")
+            return {"action": "HOLD", "confidence": 0.0, "error": "Insufficient training target variance"}
+
         print(f"   🔧 No pre-trained model found. Training on-the-fly...")
-        X = df_ml[available_features]
-        y = df_ml['target']
+        X = df_train[available_features]
+        y = df_train['target']
 
         model = xgb.XGBClassifier(
             n_estimators=50,

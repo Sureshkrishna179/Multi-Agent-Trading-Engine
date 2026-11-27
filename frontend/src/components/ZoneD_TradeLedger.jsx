@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ShieldCheck, ShieldAlert, CheckCircle2, Clock, Filter, Eye, ArrowRight } from 'lucide-react';
+import { formatPrice } from '../utils/formatPrice';
 
 export default function ZoneD_TradeLedger({
   trades = [],
@@ -97,6 +98,7 @@ export default function ZoneD_TradeLedger({
               const isOpen = t.status_type === "OPEN";
               const isVeto = t.status_type === "VETO";
               const targetPrice = t.exit > 0 ? t.exit : (t.tp > 0 ? t.tp : 0);
+              const rowCurrency = t.market === "CRYPTO" ? "$" : (t.market === "NSE" ? "₹" : currency);
 
               return (
                 <tr
@@ -140,12 +142,12 @@ export default function ZoneD_TradeLedger({
 
                   {/* Entry -> Exit / TP */}
                   <td className="py-2 px-3 text-gray-300 text-[11px] whitespace-nowrap">
-                    <span className="text-gray-400">{currency}{t.entry.toLocaleString()}</span>
+                    <span className="text-gray-400">{rowCurrency}{t.entry > 0 ? formatPrice(t.entry) : "0.00"}</span>
                     {targetPrice > 0 && (
                       <>
                         <ArrowRight className="w-3 h-3 inline mx-1 text-gray-600" />
                         <span className={isWin ? "text-emerald-400 font-semibold" : isOpen ? "text-cyan-300 font-semibold" : "text-rose-400 font-semibold"}>
-                          {currency}{targetPrice.toLocaleString()}
+                          {rowCurrency}{formatPrice(targetPrice)}
                         </span>
                       </>
                     )}
@@ -155,7 +157,7 @@ export default function ZoneD_TradeLedger({
                   <td className="py-2 px-3 text-[11px] whitespace-nowrap">
                     {t.sl > 0 ? (
                       <span className="text-gray-300">
-                        {t.rr} · <span className="text-rose-400">{currency}{t.sl.toLocaleString()}</span>
+                        {t.rr} · <span className="text-rose-400">{rowCurrency}{formatPrice(t.sl)}</span>
                       </span>
                     ) : (
                       <span className="text-gray-600">N/A</span>
@@ -189,11 +191,11 @@ export default function ZoneD_TradeLedger({
                       </span>
                     ) : isWin ? (
                       <span className="text-emerald-400 text-sm">
-                        +{currency}{t.pnl.toLocaleString()} (+{t.pnl_pct}%)
+                        +{rowCurrency}{t.pnl.toLocaleString()} (+{t.pnl_pct}%)
                       </span>
                     ) : (
                       <span className="text-rose-400 text-sm">
-                        -{currency}{Math.abs(t.pnl).toLocaleString()} ({t.pnl_pct}%)
+                        -{rowCurrency}{Math.abs(t.pnl).toLocaleString()} ({t.pnl_pct}%)
                       </span>
                     )}
                   </td>

@@ -1,12 +1,17 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { Flame, ShieldAlert, Award, AlertTriangle, Sparkles, MessageSquare } from 'lucide-react';
+import { formatPrice } from '../utils/formatPrice';
 
 export default function ZoneC_DebateFeed({ debate = {}, tradeContext = null, fallbackMode = false }) {
-  const [showRawHeuristic, setShowRawHeuristic] = useState(fallbackMode);
-
   const bull = debate?.bull || "Institutional order flow shows clean liquidity absorption at the 200 EMA. Smart money accumulation confirmed with volume delta expanding into the close.";
   const bear = debate?.bear || "RSI 68 is nearing overbought territory. Overhead supply at key weekly pivot creates high probability of bull trap flush.";
   const judge = debate?.judge || "Desk Manager Verdict: BUY WITH HIGH CONVICTION. 24/111 confluence confirmed. Sized strictly via Kelly Criterion at 1.8% capital with 1:2.0 verified ATR bounds.";
+
+  const isFallback = fallbackMode || bull === "Error" || bull.startsWith("N/A (") || debate?.model_used === "Fallback";
+  const modelLabel = debate?.model_used ? debate.model_used.toUpperCase() : "GEMINI AI";
+  const timeDisplay = tradeContext?.time
+    ? (String(tradeContext.time).includes("IST") ? tradeContext.time : `${tradeContext.time} IST`)
+    : "";
 
   return (
     <div className="bg-[#0b0c16] border border-[#1a1c2e] rounded-xl overflow-hidden shadow-2xl flex flex-col h-full">
@@ -21,15 +26,15 @@ export default function ZoneC_DebateFeed({ debate = {}, tradeContext = null, fal
 
         {/* LLM Status Pill */}
         <div className="flex items-center space-x-2">
-          {showRawHeuristic ? (
+          {isFallback ? (
             <span className="flex items-center space-x-1 font-mono text-[10px] bg-amber-950/60 border border-amber-500/50 text-amber-300 px-2 py-0.5 rounded">
               <AlertTriangle className="w-3 h-3 text-amber-400" />
-              <span>[QUANT HEURISTIC FALLBACK]</span>
+              <span>QUANT FALLBACK</span>
             </span>
           ) : (
             <span className="flex items-center space-x-1 font-mono text-[10px] bg-purple-950/60 border border-purple-500/50 text-purple-300 px-2 py-0.5 rounded">
               <Sparkles className="w-3 h-3 text-purple-400" />
-              <span>GEMINI 3.6 FLASH</span>
+              <span>{modelLabel}</span>
             </span>
           )}
         </div>
@@ -39,9 +44,9 @@ export default function ZoneC_DebateFeed({ debate = {}, tradeContext = null, fal
       {tradeContext && (
         <div className="bg-[#121424] px-4 py-1.5 border-b border-[#1f233a] flex items-center justify-between text-[11px] font-mono text-gray-400">
           <span>
-            EXPLAINING: <strong className="text-white">{tradeContext.symbol}</strong> ({tradeContext.side} @ {tradeContext.entry})
+            EXPLAINING: <strong className="text-white">{tradeContext.symbol}</strong> ({tradeContext.side} @ {formatPrice(tradeContext.entry)})
           </span>
-          <span className="text-purple-400 font-semibold">{tradeContext.time} IST</span>
+          <span className="text-purple-400 font-semibold">{timeDisplay}</span>
         </div>
       )}
 

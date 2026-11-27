@@ -1,5 +1,6 @@
 import React from 'react';
 import { Flame, Newspaper, TrendingUp, TrendingDown, Sparkles, RefreshCw, ArrowUpRight, ArrowDownRight } from 'lucide-react';
+import { formatPrice } from '../utils/formatPrice';
 
 export default function TopPicksPanel({
   screenResult,
@@ -40,7 +41,7 @@ export default function TopPicksPanel({
             {screenTime ? ` (${screenTime}s)` : ""}
           </span>
           <span className="text-[10px] text-gray-500">
-            0 Gemini cost on remaining {Math.max(0, totalUniverse - 5)} · Rank #1 auto-analyzed
+            0 Gemini cost on remaining {Math.max(0, totalUniverse - picks.length)} · Top {picks.length} auto-analyzed
           </span>
         </div>
 
@@ -118,7 +119,7 @@ export default function TopPicksPanel({
                 <div className="font-bold text-sm text-white truncate">{pick.symbol}</div>
                 <div className="flex items-baseline justify-between mt-0.5">
                   <span className="text-xs text-gray-300">
-                    {currency}{Number(pick.latest_price || 0).toLocaleString()}
+                    {currency}{formatPrice(pick.latest_price || 0)}
                   </span>
                   <span className={`text-xs font-semibold flex items-center ${
                     movePositive ? "text-emerald-400" : "text-rose-400"

@@ -19,7 +19,7 @@ from src.interfaces.terminal_ui import (
 st.set_page_config(page_title="Crypto Terminal", page_icon="₿", layout="wide")
 inject_css()
 
-render_terminal_header("Crypto Market Terminal", "KuCoin · CCXT · 10 Pairs")
+render_terminal_header("Crypto Market Terminal", "KuCoin · CCXT · 50 Pairs")
 
 # ── Portfolio Hero ──
 portfolio = risk_executor_agent.get_portfolio_status("crypto")

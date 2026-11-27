@@ -15,8 +15,11 @@ Cost: $0 — Uses free CCXT and yfinance endpoints.
 import time
 import json
 import os
+import threading
 from typing import Dict, List, Optional
+from src import config
 
+_ALERTS_LOCK = threading.Lock()
 CACHE_FILE = ".cache/volatility_alerts.json"
 VOLATILITY_THRESHOLD = 0.02  # 2% price move triggers alert
 CHECK_INTERVAL = 300         # Poll every 5 minutes (300 seconds)
@@ -58,53 +61,54 @@ def check_volatility(symbol: str, current_price: float, market_type: str) -> Opt
     """
     if current_price is None or current_price <= 0:
         return None
-    
-    state = _load_alerts()
-    snapshots = state.get("snapshots", {})
-    
-    previous = snapshots.get(symbol)
-    alert = None
-    
-    if previous:
-        prev_price = previous["price"]
-        prev_time = previous["timestamp"]
-        
-        if prev_price > 0:
-            pct_change = (current_price - prev_price) / prev_price
-            time_elapsed = time.time() - prev_time
-            
-            if abs(pct_change) >= VOLATILITY_THRESHOLD:
-                direction = "SPIKE_UP" if pct_change > 0 else "SPIKE_DOWN"
-                alert = {
-                    "symbol": symbol,
-                    "market_type": market_type,
-                    "direction": direction,
-                    "pct_change": round(pct_change * 100, 2),
-                    "prev_price": prev_price,
-                    "current_price": current_price,
-                    "time_elapsed_minutes": round(time_elapsed / 60, 1),
-                    "timestamp": time.time(),
-                    "message": f"🚨 {symbol}: {pct_change:+.2%} move detected ({direction})! "
-                               f"${prev_price:.2f} → ${current_price:.2f} in {time_elapsed/60:.0f} min",
-                }
-                
-                # Add to alert history (keep last 50)
-                state["alerts"].append(alert)
-                state["alerts"] = state["alerts"][-50:]
-                
-                print(f"   {alert['message']}")
-    
-    # Update snapshot
-    snapshots[symbol] = {
-        "price": current_price,
-        "timestamp": time.time(),
-        "market_type": market_type,
-    }
-    state["snapshots"] = snapshots
-    state["last_check"] = time.time()
-    
-    _save_alerts(state)
-    return alert
+
+    with _ALERTS_LOCK:
+        state = _load_alerts()
+        snapshots = state.get("snapshots", {})
+        previous = snapshots.get(symbol)
+        alert = None
+        currency = "₹" if market_type == "indian" else "$"
+
+        if previous:
+            prev_price = previous["price"]
+            prev_time = previous["timestamp"]
+
+            if prev_price > 0:
+                pct_change = (current_price - prev_price) / prev_price
+                time_elapsed = time.time() - prev_time
+
+                if abs(pct_change) >= VOLATILITY_THRESHOLD:
+                    direction = "SPIKE_UP" if pct_change > 0 else "SPIKE_DOWN"
+                    alert = {
+                        "symbol": symbol,
+                        "market_type": market_type,
+                        "direction": direction,
+                        "pct_change": round(pct_change * 100, 2),
+                        "prev_price": prev_price,
+                        "current_price": current_price,
+                        "time_elapsed_minutes": round(time_elapsed / 60, 1),
+                        "timestamp": time.time(),
+                        "message": (
+                            f"🚨 {symbol}: {pct_change:+.2%} move detected ({direction})! "
+                            f"{currency}{config.round_price(prev_price)} → "
+                            f"{currency}{config.round_price(current_price)} in {time_elapsed/60:.0f} min"
+                        ),
+                    }
+
+                    state["alerts"].append(alert)
+                    state["alerts"] = state["alerts"][-50:]
+                    print(f"   {alert['message']}")
+
+        snapshots[symbol] = {
+            "price": current_price,
+            "timestamp": time.time(),
+            "market_type": market_type,
+        }
+        state["snapshots"] = snapshots
+        state["last_check"] = time.time()
+
+        _save_alerts(state)
+        return alert
 
 
 def get_recent_alerts(max_age_hours: int = 6) -> List[dict]:

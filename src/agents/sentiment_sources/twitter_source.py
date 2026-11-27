@@ -5,44 +5,54 @@ Fetches recent tweets containing the symbol/cashtag using Nitter.
 Requires no API keys and is 100% free.
 """
 
-from ntscraper import Nitter
+try:
+    from ntscraper import Nitter
+except ImportError:
+    Nitter = None
+
 from src.agents.sentiment_sources import BaseSentimentSource, SentimentSourceRegistry
+
 
 class TwitterSource(BaseSentimentSource):
     name = "Twitter/X Cashtags"
     category = "twitter"
-    
+
     def __init__(self):
+        # Lazy-initialize so server startup never stalls probing Nitter instances
+        self.scraper = None
+        self._init_attempted = False
+
+    def _ensure_scraper(self):
+        if self._init_attempted:
+            return self.scraper
+        self._init_attempted = True
+        if Nitter is None:
+            return None
         try:
-            # Initialize Nitter with auto-selected random instance
-            self.scraper = Nitter(log_level=1, skip_instance_check=False)
+            self.scraper = Nitter(log_level=0, skip_instance_check=True)
         except Exception as e:
             print(f"Failed to initialize Nitter scraper: {e}")
             self.scraper = None
+        return self.scraper
 
     def fetch_data(self, symbol: str, market_type: str = "indian") -> dict:
-        if not self.scraper:
+        scraper = self._ensure_scraper()
+        if not scraper:
             return {"items": [], "count": 0}
-            
+
         clean_symbol = symbol.replace(".NS", "").replace("/USDT", "")
-        # Construct cashtag, e.g., $RELIANCE or $BTC
         query = f"${clean_symbol}"
-        
+
         tweets = []
         try:
-            # Fetch recent tweets using 'term' search mode
-            # We fetch 15 tweets to get a decent sample
-            result = self.scraper.get_tweets(query, mode='term', number=15)
-            
-            if result and 'tweets' in result:
-                for tweet in result['tweets']:
-                    # Extract the actual text content of the tweet
-                    if 'text' in tweet:
-                        tweets.append(tweet['text'])
-                        
+            result = scraper.get_tweets(query, mode="term", number=15)
+            if result and "tweets" in result:
+                for tweet in result["tweets"]:
+                    if "text" in tweet:
+                        tweets.append(tweet["text"])
         except Exception as e:
             print(f"Twitter Scraper Error: {e}")
-            
+
         return {"items": tweets, "count": len(tweets)}
         
     def analyze_sentiment(self, data: dict) -> float:

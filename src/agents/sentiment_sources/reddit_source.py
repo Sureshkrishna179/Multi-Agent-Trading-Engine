@@ -4,17 +4,22 @@ Reddit Sentiment Source
 Fetches posts and comments from financial subreddits.
 """
 
-import praw
+try:
+    import praw
+except ImportError:
+    praw = None
+
 from src.agents.sentiment_sources import BaseSentimentSource, SentimentSourceRegistry
 from src import config
+
 
 class RedditSource(BaseSentimentSource):
     name = "Reddit Communities"
     category = "reddit"
-    
+
     def __init__(self):
         self.reddit = None
-        if config.REDDIT_CLIENT_ID and config.REDDIT_CLIENT_SECRET:
+        if praw is not None and config.REDDIT_CLIENT_ID and config.REDDIT_CLIENT_SECRET:
             try:
                 self.reddit = praw.Reddit(
                     client_id=config.REDDIT_CLIENT_ID,

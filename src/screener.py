@@ -157,7 +157,7 @@ def get_macro_news_pulse(market_type: str = "indian") -> dict:
     }
 
 
-def _bulk_fetch_indian(symbols: list[str], period_days: int = 60) -> dict[str, pd.DataFrame]:
+def _bulk_fetch_indian(symbols: list[str], period_days: int = 120) -> dict[str, pd.DataFrame]:
     """
     Fetch daily (1d) OHLCV data for all Indian tickers using yfinance batch download.
     yfinance.download() with multiple tickers makes a SINGLE combined HTTP request.
@@ -181,9 +181,17 @@ def _bulk_fetch_indian(symbols: list[str], period_days: int = 60) -> dict[str, p
         return _fallback_individual_fetch_indian(symbols, period_days)
 
     result = {}
+    is_multi = isinstance(raw.columns, pd.MultiIndex)
     for sym in symbols:
         try:
-            df = raw.copy() if len(symbols) == 1 else raw[sym].copy()
+            if len(symbols) == 1 and not is_multi:
+                df = raw.copy()
+            elif is_multi:
+                if sym not in raw.columns.get_level_values(0):
+                    continue
+                df = raw[sym].copy()
+            else:
+                df = raw.copy()
             df.columns = [col.lower() for col in df.columns]
             essential = [c for c in ["open", "high", "low", "close", "volume"] if c in df.columns]
             df = df[essential].dropna()
@@ -191,6 +199,9 @@ def _bulk_fetch_indian(symbols: list[str], period_days: int = 60) -> dict[str, p
                 result[sym] = df
         except Exception:
             pass
+
+    if not result:
+        return _fallback_individual_fetch_indian(symbols, period_days)
 
     elapsed = time.time() - start
     print(f"   ✅ Fetched {len(result)}/{len(symbols)} stocks in {elapsed:.1f}s")
@@ -323,7 +334,7 @@ def _compute_screen_score(df: pd.DataFrame) -> dict:
         "atr_ratio": round(float(atr_ratio), 2),
         "rsi_14": round(float(rsi_14), 1),
         "screen_score": round(float(screen_score), 3),
-        "latest_price": round(float(today_close), 4),
+        "latest_price": config.round_price(today_close),
         "direction": "UP" if signed_move_pct >= 0 else "DOWN",
         "setup_bias": setup_bias,
     }
@@ -332,7 +343,7 @@ def _compute_screen_score(df: pd.DataFrame) -> dict:
 def screen_universe(
     market_type: str = "indian",
     top_n: int = None,
-    period_days: int = 60,
+    period_days: int = 120,
     include_news: bool = False,
 ) -> list[dict]:
     """

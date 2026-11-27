@@ -10,7 +10,8 @@ to match the output of the market connectors.
 
 from typing import Dict, Any, Tuple
 import pandas as pd
-from src.agents.strategies import StrategyRegistry, BaseStrategy
+from src.agents.strategies import BaseStrategy, MarketRegime, StrategySignal
+
 
 class FairValueGapStrategy(BaseStrategy):
     """
@@ -18,6 +19,21 @@ class FairValueGapStrategy(BaseStrategy):
     A Bullish FVG occurs when the low of candle 3 is higher than the high of candle 1.
     A Bearish FVG occurs when the high of candle 3 is lower than the low of candle 1.
     """
+    category = "institutional"
+    description = "Fair Value Gap / Imbalance mitigation"
+    suitable_regimes = [MarketRegime.TRENDING_BULLISH, MarketRegime.TRENDING_BEARISH, MarketRegime.BREAKOUT]
+    weight = 1.4
+
+    def evaluate(self, df: pd.DataFrame, sentiment_data: dict | None = None) -> StrategySignal:
+        if len(df) < 4:
+            return self._not_triggered()
+        sig, meta = self.generate_signals(df, float(df["close"].iloc[-1]))
+        if sig == 1:
+            return self._triggered("BUY", 0.7, f"Bullish FVG mitigation ({meta.get('fvg_size', 0):.4f})")
+        if sig == -1:
+            return self._triggered("SELL", 0.7, f"Bearish FVG mitigation ({meta.get('fvg_size', 0):.4f})")
+        return self._not_triggered()
+
     def generate_signals(self, df: pd.DataFrame, current_price: float) -> Tuple[int, Dict[str, Any]]:
         if len(df) < 4:
             return 0, {}
@@ -41,12 +57,28 @@ class FairValueGapStrategy(BaseStrategy):
                 
         return 0, {}
 
+
 class OrderBlockStrategy(BaseStrategy):
     """
     Detects Order Blocks (OB).
     Bullish OB: The last bearish candle before a strong bullish impulse that breaks structure.
     Bearish OB: The last bullish candle before a strong bearish impulse.
     """
+    category = "institutional"
+    description = "Institutional Order Block mitigation"
+    suitable_regimes = [MarketRegime.TRENDING_BULLISH, MarketRegime.TRENDING_BEARISH, MarketRegime.RANGING]
+    weight = 1.4
+
+    def evaluate(self, df: pd.DataFrame, sentiment_data: dict | None = None) -> StrategySignal:
+        if len(df) < 10:
+            return self._not_triggered()
+        sig, _ = self.generate_signals(df, float(df["close"].iloc[-1]))
+        if sig == 1:
+            return self._triggered("BUY", 0.72, "Bullish Order Block mitigated")
+        if sig == -1:
+            return self._triggered("SELL", 0.72, "Bearish Order Block mitigated")
+        return self._not_triggered()
+
     def generate_signals(self, df: pd.DataFrame, current_price: float) -> Tuple[int, Dict[str, Any]]:
         if len(df) < 10:
             return 0, {}
@@ -57,10 +89,13 @@ class OrderBlockStrategy(BaseStrategy):
         # Find the lowest low in the window (potential Bullish OB location)
         lowest_idx = window['low'].idxmin()
         lowest_candle = df.loc[lowest_idx]
+        if isinstance(lowest_candle, pd.DataFrame):
+            lowest_candle = lowest_candle.iloc[0]
         
         # Check if it was a bearish candle followed by a strong impulse
         if lowest_candle['close'] < lowest_candle['open']:
-            post_idx1 = df.index.get_loc(lowest_idx) + 1
+            loc = df.index.get_loc(lowest_idx)
+            post_idx1 = (loc.start if isinstance(loc, slice) else int(loc)) + 1
             if post_idx1 + 1 < len(df):
                 impulse = df.iloc[post_idx1:post_idx1+2]
                 if all(c['close'] > c['open'] for _, c in impulse.iterrows()):
@@ -70,9 +105,12 @@ class OrderBlockStrategy(BaseStrategy):
         # Find the highest high (potential Bearish OB location)
         highest_idx = window['high'].idxmax()
         highest_candle = df.loc[highest_idx]
+        if isinstance(highest_candle, pd.DataFrame):
+            highest_candle = highest_candle.iloc[0]
         
         if highest_candle['close'] > highest_candle['open']:
-            post_idx1 = df.index.get_loc(highest_idx) + 1
+            loc = df.index.get_loc(highest_idx)
+            post_idx1 = (loc.start if isinstance(loc, slice) else int(loc)) + 1
             if post_idx1 + 1 < len(df):
                 impulse = df.iloc[post_idx1:post_idx1+2]
                 if all(c['close'] < c['open'] for _, c in impulse.iterrows()):
@@ -81,11 +119,27 @@ class OrderBlockStrategy(BaseStrategy):
                         
         return 0, {}
 
+
 class LiquiditySweepStrategy(BaseStrategy):
     """
     Detects Liquidity Sweeps (Stop Hunts).
     Price breaks a significant high/low but immediately rejects and closes back inside the range.
     """
+    category = "institutional"
+    description = "Swing high/low liquidity sweep rejection"
+    suitable_regimes = [MarketRegime.VOLATILE, MarketRegime.RANGING]
+    weight = 1.5
+
+    def evaluate(self, df: pd.DataFrame, sentiment_data: dict | None = None) -> StrategySignal:
+        if len(df) < 20:
+            return self._not_triggered()
+        sig, meta = self.generate_signals(df, float(df["close"].iloc[-1]))
+        if sig == 1:
+            return self._triggered("BUY", 0.75, f"Bullish liquidity sweep at {meta.get('level', 0):.4f}")
+        if sig == -1:
+            return self._triggered("SELL", 0.75, f"Bearish liquidity sweep at {meta.get('level', 0):.4f}")
+        return self._not_triggered()
+
     def generate_signals(self, df: pd.DataFrame, current_price: float) -> Tuple[int, Dict[str, Any]]:
         if len(df) < 20:
             return 0, {}

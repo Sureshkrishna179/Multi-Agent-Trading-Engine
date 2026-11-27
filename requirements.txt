@@ -22,7 +22,7 @@ pycoingecko
 # --- Dashboard & Web Server ---
 streamlit
 fastapi
-uvicorn
+uvicorn[standard]
 
 # --- Utilities ---
 python-dotenv
@@ -32,3 +32,4 @@ pydantic
 # --- Machine Learning ---
 scikit-learn
 xgboost
+joblib

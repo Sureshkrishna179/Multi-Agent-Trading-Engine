@@ -17,10 +17,12 @@ Hard Veto Rules:
 
 import os
 import json
+import threading
 from datetime import datetime, timezone, timedelta
 from src import config
 
 LEDGER_FILE = os.path.join(".cache", "paper_trades.json")
+_LEDGER_LOCK = threading.Lock()
 
 
 def _default_portfolio() -> dict:
@@ -72,20 +74,13 @@ def calculate_position_size(
     entry_price: float,
     stop_loss: float,
     max_risk_fraction: float = None,
+    market_type: str = "indian",
 ) -> dict:
     """
     Calculate the exact position size using the 2% Risk Rule.
 
     Position Size = (Capital × Max Risk %) / |Entry − Stop-Loss|
-
-    Args:
-        total_capital: Total account equity.
-        entry_price: Proposed entry price.
-        stop_loss: Proposed stop-loss price.
-        max_risk_fraction: Max risk per trade (default from config: 0.02).
-
-    Returns:
-        Dict with position_size, risk_amount, and risk_percent.
+    Allows fractional crypto units while rounding Indian equities to whole shares.
     """
     if max_risk_fraction is None:
         max_risk_fraction = config.MAX_RISK_PER_TRADE
@@ -101,16 +96,18 @@ def calculate_position_size(
         }
 
     max_risk_amount = total_capital * max_risk_fraction
-    position_size = max_risk_amount / risk_per_unit
+    raw_size = max_risk_amount / risk_per_unit
 
-    # For Indian equities, round down to whole shares
-    position_size_int = int(position_size)
+    if market_type == "crypto":
+        position_size = round(raw_size, 4) if raw_size < 10 else round(raw_size, 2)
+    else:
+        position_size = int(raw_size)
 
-    actual_risk = position_size_int * risk_per_unit
+    actual_risk = position_size * risk_per_unit
     actual_risk_percent = (actual_risk / total_capital) * 100 if total_capital > 0 else 0
 
     return {
-        "position_size": position_size_int,
+        "position_size": position_size,
         "risk_amount": round(actual_risk, 2),
         "risk_percent": round(actual_risk_percent, 2),
     }
@@ -119,14 +116,8 @@ def calculate_position_size(
 def validate_trade_proposal(trade_proposal: dict, market_type: str = "indian") -> dict:
     """
     Validate a trade proposal against all risk governance rules.
-
-    Args:
-        trade_proposal: Output from Agent 3 (strategy_agent.analyze).
-        market_type: "indian" or "crypto" (determines capital pool).
-
-    Returns:
-        Dict with approved (bool), veto_reasons (list), and position_sizing details.
     """
+    market_key = market_type if market_type in ("indian", "crypto") else "indian"
     action = trade_proposal.get("action", "HOLD")
     entry = trade_proposal.get("entry_price")
     stop_loss = trade_proposal.get("stop_loss")
@@ -135,7 +126,6 @@ def validate_trade_proposal(trade_proposal: dict, market_type: str = "indian") -
 
     veto_reasons = []
 
-    # ── Rule 0: HOLD proposals are automatically skipped ────────
     if action == "HOLD":
         return {
             "approved": False,
@@ -144,29 +134,25 @@ def validate_trade_proposal(trade_proposal: dict, market_type: str = "indian") -
             "position_size": 0,
         }
 
-    # ── Rule 1: Must have a stop-loss ───────────────────────────
-    if stop_loss is None or entry is None:
+    if stop_loss is None or entry is None or entry <= 0 or stop_loss <= 0:
         veto_reasons.append("VETO: Trade proposal is missing a mandatory stop-loss or entry price.")
 
-    # ── Rule 2: Risk-to-Reward must be ≥ 1:2 ───────────────────
-    if rr_ratio is not None and rr_ratio < config.MIN_RISK_REWARD:
+    if rr_ratio is not None and rr_ratio < (config.MIN_RISK_REWARD - 0.01):
         veto_reasons.append(
             f"VETO: Risk-to-Reward ratio is {rr_ratio}:1 "
             f"(minimum required: {config.MIN_RISK_REWARD}:1)."
         )
 
-    # ── Rule 3: Daily drawdown check ────────────────────────────
-    portfolio = _paper_portfolio[market_type]
+    portfolio = _paper_portfolio[market_key]
     capital = portfolio["capital"]
     daily_pnl = portfolio["daily_pnl"]
 
-    if capital > 0 and abs(daily_pnl) / capital > config.MAX_DAILY_DRAWDOWN:
+    if capital > 0 and daily_pnl < 0 and abs(daily_pnl) / capital >= config.MAX_DAILY_DRAWDOWN:
         veto_reasons.append(
             f"VETO: Daily drawdown limit reached ({config.MAX_DAILY_DRAWDOWN * 100}%). "
-            f"All {market_type.upper()} trading halted for today."
+            f"All {market_key.upper()} trading halted for today."
         )
 
-    # ── If any veto, reject ─────────────────────────────────────
     if veto_reasons:
         return {
             "approved": False,
@@ -175,8 +161,7 @@ def validate_trade_proposal(trade_proposal: dict, market_type: str = "indian") -
             "position_size": 0,
         }
 
-    # ── Rule 4: Calculate position size with 2% max risk ────────
-    sizing = calculate_position_size(capital, entry, stop_loss)
+    sizing = calculate_position_size(capital, entry, stop_loss, market_type=market_key)
 
     if sizing.get("error"):
         return {
@@ -254,13 +239,13 @@ def _build_trade_record(
         "market_type": market_type,
         "action": action,
         "side": side,
-        "entry": round(float(entry), 2) if entry else 0,
-        "entry_price": round(float(entry), 2) if entry else 0,
+        "entry": config.round_price(entry) if entry else 0,
+        "entry_price": config.round_price(entry) if entry else 0,
         "exit": 0,
-        "sl": round(float(sl), 2) if sl else 0,
-        "stop_loss": round(float(sl), 2) if sl else 0,
-        "tp": round(float(tp), 2) if tp else 0,
-        "take_profit": round(float(tp), 2) if tp else 0,
+        "sl": config.round_price(sl) if sl else 0,
+        "stop_loss": config.round_price(sl) if sl else 0,
+        "tp": config.round_price(tp) if tp else 0,
+        "take_profit": config.round_price(tp) if tp else 0,
         "rr": rr_str,
         "risk_reward_ratio": rr_ratio,
         "position_size": position_size,
@@ -311,10 +296,10 @@ def execute_paper_trade(
         trade_proposal=trade_proposal,
     )
 
-    # Add to portfolio & persist
-    _paper_portfolio[market_type]["open_positions"].append(trade_record)
-    _paper_portfolio[market_type]["trade_history"].append(trade_record)
-    _save_portfolio(_paper_portfolio)
+    with _LEDGER_LOCK:
+        _paper_portfolio[market_type]["open_positions"].append(trade_record)
+        _paper_portfolio[market_type]["trade_history"].append(trade_record)
+        _save_portfolio(_paper_portfolio)
 
     return {
         "executed": True,
@@ -327,17 +312,18 @@ def get_portfolio_status(market_type: str = "indian") -> dict:
     """
     Get current paper trading portfolio status.
     """
-    portfolio = _paper_portfolio[market_type]
-
-    return {
-        "mode": config.EXECUTION_MODE,
-        "available_capital": portfolio["capital"],
-        "currency": portfolio["currency"],
-        "open_positions": len(portfolio["open_positions"]),
-        "total_trades": len(portfolio["trade_history"]),
-        "daily_pnl": portfolio["daily_pnl"],
-        "positions": portfolio["open_positions"],
-    }
+    market_key = market_type if market_type in ("indian", "crypto") else "indian"
+    with _LEDGER_LOCK:
+        portfolio = _paper_portfolio[market_key]
+        return {
+            "mode": config.EXECUTION_MODE,
+            "available_capital": portfolio["capital"],
+            "currency": portfolio["currency"],
+            "open_positions": len(portfolio["open_positions"]),
+            "total_trades": len(portfolio["trade_history"]),
+            "daily_pnl": portfolio["daily_pnl"],
+            "positions": list(portfolio["open_positions"]),
+        }
 
 
 def get_trade_history(market_type: str = None) -> list:
@@ -345,12 +331,13 @@ def get_trade_history(market_type: str = None) -> list:
     Return persisted trade history (newest first).
     If market_type is None, returns combined history across both markets.
     """
-    if market_type in ("indian", "crypto"):
-        trades = list(_paper_portfolio[market_type]["trade_history"])
-    else:
-        trades = list(_paper_portfolio["indian"]["trade_history"]) + list(
-            _paper_portfolio["crypto"]["trade_history"]
-        )
+    with _LEDGER_LOCK:
+        if market_type in ("indian", "crypto"):
+            trades = list(_paper_portfolio[market_type]["trade_history"])
+        else:
+            trades = list(_paper_portfolio["indian"]["trade_history"]) + list(
+                _paper_portfolio["crypto"]["trade_history"]
+            )
     trades.sort(key=lambda t: t.get("timestamp", ""), reverse=True)
     return trades
 
@@ -359,18 +346,16 @@ def analyze(trade_proposal: dict, symbol: str, market_type: str = "indian") -> d
     """
     Full risk validation & execution pipeline for Agent 4.
     """
-    # Step 1: Validate against all risk rules
-    validation = validate_trade_proposal(trade_proposal, market_type)
+    market_key = market_type if market_type in ("indian", "crypto") else "indian"
+    validation = validate_trade_proposal(trade_proposal, market_key)
 
-    # Step 2: Execute if approved (Paper Trading mode)
     execution = {"executed": False, "reason": "Not approved."}
     if validation["approved"] and config.EXECUTION_MODE == "PAPER":
-        execution = execute_paper_trade(validation, symbol, market_type, trade_proposal=trade_proposal)
+        execution = execute_paper_trade(validation, symbol, market_key, trade_proposal=trade_proposal)
     elif not validation["approved"] and trade_proposal.get("action") in ("BUY", "SELL"):
-        # Record vetoed BUY/SELL proposals in audit tape so user sees why it was blocked + timestamp
         veto_record = _build_trade_record(
             symbol=symbol,
-            market_type=market_type,
+            market_type=market_key,
             action=trade_proposal.get("action", "BUY"),
             entry=trade_proposal.get("entry_price") or 0,
             sl=trade_proposal.get("stop_loss") or 0,
@@ -383,12 +368,12 @@ def analyze(trade_proposal: dict, symbol: str, market_type: str = "indian") -> d
             veto_reasons=validation.get("veto_reasons", []),
             trade_proposal=trade_proposal,
         )
-        _paper_portfolio[market_type]["trade_history"].append(veto_record)
-        _save_portfolio(_paper_portfolio)
+        with _LEDGER_LOCK:
+            _paper_portfolio[market_key]["trade_history"].append(veto_record)
+            _save_portfolio(_paper_portfolio)
         execution["trade_record"] = veto_record
 
-    # Step 3: Get portfolio snapshot
-    portfolio = get_portfolio_status(market_type)
+    portfolio = get_portfolio_status(market_key)
 
     # Step 4: Build the output payload
     payload = {

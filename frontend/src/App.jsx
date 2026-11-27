@@ -25,6 +25,7 @@ function normalizeDebate(debate) {
     bull: debate.bull || debate.bull_case || "N/A",
     bear: debate.bear || debate.bear_case || "N/A",
     judge: debate.judge || debate.judge_decision || debate.judge_reasoning || "N/A",
+    model_used: debate.model_used || null,
   };
 }
 
@@ -43,8 +44,11 @@ function buildCommitteeData(data) {
 
   const macdVal = ind.macd_histogram ?? ind.macd;
   const macdFormatted = macdVal !== undefined && macdVal !== null
-    ? `${Number(macdVal) >= 0 ? "+" : ""}${Number(macdVal).toFixed(2)}`
+    ? `${Number(macdVal) >= 0 ? "+" : ""}${Number(macdVal).toFixed(Math.abs(Number(macdVal)) < 0.1 ? 4 : 2)}`
     : "N/A";
+
+  const adxRaw = ind.adx_14 ?? tech.adx;
+  const adxFormatted = adxRaw !== undefined && adxRaw !== null ? Number(adxRaw).toFixed(1) : "—";
 
   const mlProb = ml.prob_bull !== undefined && ml.prob_bear !== undefined
     ? Math.max(ml.prob_bull, ml.prob_bear) * 100
@@ -67,7 +71,7 @@ function buildCommitteeData(data) {
       regime: tech.trend || "SIDEWAYS",
       rsi: ind.rsi_14 ?? 50,
       macd: macdFormatted,
-      adx: tech.adx ? Number(tech.adx).toFixed(1) : "—",
+      adx: adxFormatted,
     },
     agent_2_sentiment: {
       label: sent.sentiment_label || "NEUTRAL",
@@ -86,9 +90,11 @@ function buildCommitteeData(data) {
       growth: fundMetrics.revenue_growth ? `${(fundMetrics.revenue_growth * 100).toFixed(1)}%` : "—",
     },
     agent_7_ml: {
-      drift_status: mlHealth.drifted ? "DRIFTED" : "HEALTHY",
+      drift_status: mlHealth.status || (mlHealth.is_drifted ? "DRIFTED" : "HEALTHY"),
       probability: Number(mlProb).toFixed(1),
-      accuracy: mlHealth.accuracy ? `${(mlHealth.accuracy * 100).toFixed(1)}%` : (ml.inference_mode?.includes("INSTANT") ? "PRE-TRAINED" : "LIVE"),
+      accuracy: mlHealth.accuracy !== null && mlHealth.accuracy !== undefined
+        ? `${(mlHealth.accuracy * 100).toFixed(1)}%`
+        : (ml.inference_mode?.includes("INSTANT") ? "PRE-TRAINED" : "LIVE"),
     },
     agent_8_optimizer: {
       win_rate: opt.active_alpha_strategies !== undefined ? `${opt.active_alpha_strategies} Active` : "Active",
@@ -112,10 +118,27 @@ export default function App() {
   const [livePrices, setLivePrices] = useState({});
   const [latency, setLatency] = useState("1.84s");
   const [wsConnected, setWsConnected] = useState(false);
+  const [executionMode, setExecutionMode] = useState("PAPER");
+  const [errorBanner, setErrorBanner] = useState(null);
 
   const wsRef = useRef(null);
+  const activeSymbolRef = useRef(activeSymbol);
+  const marketRef = useRef(market);
+  activeSymbolRef.current = activeSymbol;
+  marketRef.current = market;
+
   const currentWatchlist = market === "indian" ? MOCK_WATCHLISTS.indian : MOCK_WATCHLISTS.crypto;
   const currency = market === "indian" ? "₹" : "$";
+
+  // Load execution mode once on mount
+  useEffect(() => {
+    fetch(`${API_BASE}/api/health`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (data?.mode) setExecutionMode(data.mode);
+      })
+      .catch(() => {});
+  }, []);
 
   // Switch default symbol when market changes
   useEffect(() => {
@@ -123,12 +146,13 @@ export default function App() {
     const savedTop = screenResults[market]?.top_picks?.[0]?.symbol;
     setActiveSymbol(savedTop || list[0].symbol);
     setPortfolio(market === "indian" ? MOCK_PORTFOLIO.indian : MOCK_PORTFOLIO.crypto);
+    setErrorBanner(null);
 
     // Fetch live portfolio & persisted trade ledger from backend
     fetch(`${API_BASE}/api/portfolio?market=${market}`)
-      .then(r => r.json())
+      .then(r => (r.ok ? r.json() : null))
       .then(data => {
-        if (data.available_capital !== undefined) {
+        if (data && data.available_capital !== undefined) {
           setPortfolio(prev => ({
             ...prev,
             available_capital: data.available_capital,
@@ -141,9 +165,9 @@ export default function App() {
       .catch(() => {});
 
     fetch(`${API_BASE}/api/trades`)
-      .then(r => r.json())
+      .then(r => (r.ok ? r.json() : null))
       .then(data => {
-        if (Array.isArray(data.trades) && data.trades.length > 0) {
+        if (data && Array.isArray(data.trades) && data.trades.length > 0) {
           setTrades(() => {
             const liveIds = new Set(data.trades.map(t => t.id));
             return [...data.trades, ...MOCK_TRADES.filter(t => !liveIds.has(t.id))];
@@ -155,28 +179,37 @@ export default function App() {
 
   // Generate / Load Candlesticks for activeSymbol
   useEffect(() => {
-    fetch(`${API_BASE}/api/ohlcv?symbol=${encodeURIComponent(activeSymbol)}&market=${market}`)
-      .then(r => r.json())
+    if ((market === "crypto" && activeSymbol.endsWith(".NS")) || (market === "indian" && activeSymbol.includes("/"))) {
+      return;
+    }
+    const controller = new AbortController();
+    fetch(`${API_BASE}/api/ohlcv?symbol=${encodeURIComponent(activeSymbol)}&market=${market}`, { signal: controller.signal })
+      .then(r => (r.ok ? r.json() : null))
       .then(data => {
-        if (data.candles && data.candles.length > 0) {
+        if (data?.candles && data.candles.length > 0) {
           setCandles(data.candles);
         } else {
           const asset = currentWatchlist.find(a => a.symbol === activeSymbol);
           setCandles(generateCandles(asset ? asset.price : 2900));
         }
       })
-      .catch(() => {
+      .catch((err) => {
+        if (err?.name === "AbortError") return;
         const asset = currentWatchlist.find(a => a.symbol === activeSymbol);
         setCandles(generateCandles(asset ? asset.price : 2900));
       });
+    return () => controller.abort();
   }, [activeSymbol, market]);
 
   // Shared helper to update all UI zones from a completed /api/scan payload
   const applyScanResult = (data, isCurrentAsset = true) => {
+    if (!data || typeof data !== "object") return;
+    const sameMarket = !data.market || data.market === marketRef.current;
+
     if (data.trade_record) {
       setTrades(prev => [data.trade_record, ...prev.filter(t => t.id !== data.trade_record.id)]);
     }
-    if (data.portfolio) {
+    if (data.portfolio && sameMarket) {
       setPortfolio(prev => ({
         ...prev,
         available_capital: data.portfolio.available_capital ?? prev.available_capital,
@@ -194,7 +227,7 @@ export default function App() {
         },
       }));
     }
-    if (isCurrentAsset) {
+    if (isCurrentAsset && sameMarket) {
       if (data.debate) setActiveDebate(normalizeDebate(data.debate));
       if (data.trade_record) setSelectedTrade(data.trade_record);
       if (data.consensus) setCommitteeData(buildCommitteeData(data));
@@ -202,10 +235,12 @@ export default function App() {
     }
   };
 
-  // WebSocket Connection for Real-Time Daemon Stream
+  // WebSocket Connection for Real-Time Daemon Stream (connect once on mount)
   useEffect(() => {
     let reconnectTimer;
+    let disposed = false;
     const connectWs = () => {
+      if (disposed) return;
       const socket = new WebSocket(WS_BASE);
       wsRef.current = socket;
 
@@ -215,7 +250,7 @@ export default function App() {
         try {
           const msg = JSON.parse(event.data);
           if (msg.type === "SCAN_COMPLETED" && msg.data) {
-            applyScanResult(msg.data, msg.data.symbol === activeSymbol);
+            applyScanResult(msg.data, msg.data.symbol === activeSymbolRef.current);
           }
         } catch {
           // ignore
@@ -224,7 +259,9 @@ export default function App() {
 
       socket.onclose = () => {
         setWsConnected(false);
-        reconnectTimer = setTimeout(connectWs, 5000);
+        if (!disposed) {
+          reconnectTimer = setTimeout(connectWs, 5000);
+        }
       };
 
       socket.onerror = () => socket.close();
@@ -232,10 +269,11 @@ export default function App() {
 
     connectWs();
     return () => {
+      disposed = true;
       clearTimeout(reconnectTimer);
       if (wsRef.current) wsRef.current.close();
     };
-  }, [activeSymbol]);
+  }, []);
 
   // Handle Trade Click from Zone D
   const handleSelectTrade = (trade) => {
@@ -256,34 +294,46 @@ export default function App() {
   };
 
   // Run Full 8-Agent + Gemini Analysis on a single asset
-  const handleRunScan = async (symbolToScan = null) => {
-    const sym = symbolToScan || activeSymbol;
+  const handleRunScan = async (symbolToScan = null, marketOverride = null) => {
+    const sym = symbolToScan || activeSymbolRef.current;
+    const targetMarket = marketOverride || marketRef.current;
     setActiveSymbol(sym);
     setIsScanning(true);
+    setErrorBanner(null);
 
     try {
       const res = await fetch(`${API_BASE}/api/scan`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ symbol: sym, market_type: market })
+        body: JSON.stringify({ symbol: sym, market_type: targetMarket })
       });
       const data = await res.json();
+      if (!res.ok) {
+        setErrorBanner(data?.detail || `Scan failed for ${sym} (${res.status})`);
+        return;
+      }
       applyScanResult(data, true);
-    } catch {
-      // Keep existing state if backend unreachable
+    } catch (err) {
+      setErrorBanner(`Backend unreachable while scanning ${sym}`);
     } finally {
       setIsScanning(false);
     }
   };
 
-  // 3-Step Funnel: Screen all 50 assets in active market (0 Gemini cost) -> Auto-analyze Rank #1
+  // 3-Step Funnel: Screen all 50 assets in active market (0 Gemini cost) -> Sequentially analyze Top 5
   const handleScanAll = async () => {
+    const targetMarket = marketRef.current;
     setIsScreening(true);
+    setErrorBanner(null);
     try {
-      const res = await fetch(`${API_BASE}/api/screen?market=${market}&top_n=5`);
+      const res = await fetch(`${API_BASE}/api/screen?market=${targetMarket}&top_n=5`);
       const data = await res.json();
+      if (!res.ok) {
+        setErrorBanner(data?.detail || `Screener failed (${res.status})`);
+        return;
+      }
 
-      setScreenResults(prev => ({ ...prev, [market]: data }));
+      setScreenResults(prev => ({ ...prev, [targetMarket]: data }));
 
       const picks = data.top_picks || [];
       if (picks.length > 0) {
@@ -296,16 +346,15 @@ export default function App() {
         });
         setLivePrices(prev => ({ ...prev, ...priceUpdates }));
 
-        // Diversified Top-5 Execution: sequentially analyze & size-allocate all Top 5 picks
         setIsScreening(false);
         for (let i = 0; i < picks.length; i++) {
           const sym = picks[i].symbol;
-          await handleRunScan(sym);
+          await handleRunScan(sym, targetMarket);
         }
         return;
       }
     } catch {
-      // ignore if offline
+      setErrorBanner("Screener network request failed. Check backend connectivity.");
     } finally {
       setIsScreening(false);
     }
@@ -333,10 +382,16 @@ export default function App() {
         market={market}
         setMarket={setMarket}
         wsConnected={wsConnected}
-        mode="PAPER"
+        mode={executionMode}
       />
 
       <div className="p-3 sm:p-4 max-w-[1780px] mx-auto w-full flex-1 flex flex-col space-y-3">
+        {errorBanner && (
+          <div className="bg-rose-950/60 border border-rose-500/50 text-rose-300 font-mono text-xs px-3.5 py-2 rounded-lg flex items-center justify-between">
+            <span>⚠️ {errorBanner}</span>
+            <button onClick={() => setErrorBanner(null)} className="text-rose-200 hover:text-white ml-4">✕</button>
+          </div>
+        )}
         {/* ── TOP HUD (Capital, PnL, Positions, 6% Drawdown Ceiling) ── */}
         <HeroHUD portfolio={portfolio} currency={currency} />
 

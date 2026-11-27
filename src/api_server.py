@@ -5,6 +5,7 @@ Production REST & WebSocket API powering the custom React / HTML5 Dark Terminal.
 Decouples the 8-Agent algorithmic trading engine from the user interface.
 """
 
+import os
 import sys
 import asyncio
 from pathlib import Path
@@ -112,8 +113,8 @@ def get_watchlists():
 @app.get("/api/screen")
 async def get_screened_universe(market: str = Query("indian"), top_n: int = Query(5)):
     """Fast Macro News Pulse + 3-step funnel screener across 50 tickers (0 Gemini calls)."""
-    clean_market = market.lower() if market in ("indian", "crypto") else "indian"
-    loop = asyncio.get_event_loop()
+    clean_market = market.lower() if market.lower() in ("indian", "crypto") else "indian"
+    loop = asyncio.get_running_loop()
     result = await loop.run_in_executor(None, screen_with_context, clean_market, top_n)
     return result
 
@@ -129,23 +130,25 @@ def get_ohlcv(symbol: str, market: str = "indian"):
     """Returns OHLCV candlestick data formatted for Lightweight Charts."""
     try:
         clean_symbol = symbol.strip().upper()
-        if market == "indian":
-            df = indian_market.fetch_ohlcv(clean_symbol, period_days=60)
+        clean_market = market.lower()
+        if clean_market == "indian":
+            df = indian_market.fetch_ohlcv(clean_symbol, period_days=90)
         else:
             df = crypto_market.fetch_ohlcv(clean_symbol, timeframe="1d", limit=60)
 
-        candles = []
+        dedup = {}
         for index, row in df.iterrows():
             time_str = index.strftime("%Y-%m-%d") if hasattr(index, "strftime") else str(index)[:10]
-            candles.append({
+            dedup[time_str] = {
                 "time": time_str,
-                "open": round(float(row["open"]), 2),
-                "high": round(float(row["high"]), 2),
-                "low": round(float(row["low"]), 2),
-                "close": round(float(row["close"]), 2),
-                "volume": round(float(row.get("volume", 0)), 2)
-            })
-        return {"symbol": clean_symbol, "market": market, "candles": candles}
+                "open": config.round_price(row["open"]),
+                "high": config.round_price(row["high"]),
+                "low": config.round_price(row["low"]),
+                "close": config.round_price(row["close"]),
+                "volume": round(float(row.get("volume", 0)), 2),
+            }
+        candles = [dedup[k] for k in sorted(dedup.keys())]
+        return {"symbol": clean_symbol, "market": clean_market, "candles": candles}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -176,7 +179,7 @@ async def scan_symbol(req: ScanRequest):
 
     try:
         # Run pipeline asynchronously in a worker thread so the API remains non-blocking
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         res = await loop.run_in_executor(None, run_pipeline, symbol, market)
 
         consensus = res.get("consensus", {})
@@ -272,5 +275,6 @@ def serve_frontend():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    port = int(os.getenv("PORT", 8000))
+    uvicorn.run(app, host="0.0.0.0", port=port)
 
