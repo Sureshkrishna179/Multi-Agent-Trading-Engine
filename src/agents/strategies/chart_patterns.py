@@ -19,6 +19,7 @@ def _local_maxima(series: pd.Series, order: int = 5) -> pd.Series:
             maxima.iloc[i] = True
     return maxima
 
+
 def _local_minima(series: pd.Series, order: int = 5) -> pd.Series:
     """Find local minima with given window order."""
     minima = pd.Series(False, index=series.index)
@@ -119,9 +120,16 @@ class DoubleTop(BaseStrategy):
             p1, p2 = peaks.iloc[-2], peaks.iloc[-1]
             tolerance = p1 * 0.02
             if abs(p1 - p2) < tolerance:
-                neckline = df["low"].iloc[peaks.index[-2]:peaks.index[-1]].min() if hasattr(peaks.index[-2], '__index__') else df["low"].iloc[-15:].min()
+                neckline = (
+                    df["low"].iloc[peaks.index[-2]:peaks.index[-1]].min()
+                    if hasattr(peaks.index[-2], '__index__')
+                    else df["low"].iloc[-15:].min()
+                )
                 if df["close"].iloc[-1] < neckline:
-                    return self._triggered("SELL", 0.8, f"Double Top — peaks at ~{p1:.2f}, neckline broken at {neckline:.2f}")
+                    return self._triggered(
+                        "SELL", 0.8, f"Double Top — peaks at ~{
+                            p1:.2f}, neckline broken at {
+                            neckline:.2f}")
         return self._not_triggered()
 
 
@@ -147,7 +155,10 @@ class DoubleBottom(BaseStrategy):
             if abs(t1 - t2) < tolerance:
                 neckline = df["high"].iloc[-15:].max()
                 if df["close"].iloc[-1] > neckline:
-                    return self._triggered("BUY", 0.8, f"Double Bottom — troughs at ~{t1:.2f}, neckline broken at {neckline:.2f}")
+                    return self._triggered(
+                        "BUY", 0.8, f"Double Bottom — troughs at ~{
+                            t1:.2f}, neckline broken at {
+                            neckline:.2f}")
         return self._not_triggered()
 
 
@@ -173,7 +184,10 @@ class HeadAndShoulders(BaseStrategy):
             if head > ls and head > rs and abs(ls - rs) / head < 0.03:
                 neckline = df["low"].iloc[-20:].quantile(0.25)
                 if df["close"].iloc[-1] < neckline:
-                    return self._triggered("SELL", 0.85, f"Head & Shoulders — head={head:.2f}, shoulders=~{ls:.2f}, neckline broken")
+                    return self._triggered(
+                        "SELL", 0.85, f"Head & Shoulders — head={
+                            head:.2f}, shoulders=~{
+                            ls:.2f}, neckline broken")
         return self._not_triggered()
 
 
@@ -296,7 +310,8 @@ class BullFlag(BaseStrategy):
         if len(df) < 15:
             return self._not_triggered()
         # Pole: strong up-move in first 5 bars
-        pole_gain = (df["close"].iloc[-15] - df["close"].iloc[-20]) / df["close"].iloc[-20] * 100 if len(df) >= 20 else 0
+        pole_gain = (df["close"].iloc[-15] - df["close"].iloc[-20]) / \
+            df["close"].iloc[-20] * 100 if len(df) >= 20 else 0
         # Flag: small pullback in last 5-10 bars
         flag_high = df["high"].iloc[-10:-1].max()
         flag_low = df["low"].iloc[-10:-1].min()
@@ -304,7 +319,8 @@ class BullFlag(BaseStrategy):
 
         if pole_gain > 5 and flag_range < 5:
             if df["close"].iloc[-1] > flag_high:
-                return self._triggered("BUY", 0.75, f"Bull Flag breakout — pole +{pole_gain:.1f}%, flag range {flag_range:.1f}%")
+                return self._triggered(
+                    "BUY", 0.75, f"Bull Flag breakout — pole +{pole_gain:.1f}%, flag range {flag_range:.1f}%")
         return self._not_triggered()
 
 
@@ -320,14 +336,16 @@ class BearFlag(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 15:
             return self._not_triggered()
-        pole_loss = (df["close"].iloc[-20] - df["close"].iloc[-15]) / df["close"].iloc[-20] * 100 if len(df) >= 20 else 0
+        pole_loss = (df["close"].iloc[-20] - df["close"].iloc[-15]) / \
+            df["close"].iloc[-20] * 100 if len(df) >= 20 else 0
         flag_high = df["high"].iloc[-10:-1].max()
         flag_low = df["low"].iloc[-10:-1].min()
         flag_range = (flag_high - flag_low) / flag_high * 100 if flag_high > 0 else 100
 
         if pole_loss > 5 and flag_range < 5:
             if df["close"].iloc[-1] < flag_low:
-                return self._triggered("SELL", 0.75, f"Bear Flag breakdown — pole -{pole_loss:.1f}%, flag range {flag_range:.1f}%")
+                return self._triggered(
+                    "SELL", 0.75, f"Bear Flag breakdown — pole -{pole_loss:.1f}%, flag range {flag_range:.1f}%")
         return self._not_triggered()
 
 
@@ -356,7 +374,12 @@ class CupAndHandle(BaseStrategy):
                 # Handle: small pullback from right rim
                 handle_low = close.iloc[-5:].min()
                 if handle_low > mid_point and current > right_rim:
-                    return self._triggered("BUY", 0.82, f"Cup & Handle breakout — cup depth {((left_rim - mid_point)/left_rim*100):.1f}%")
+                    return self._triggered(
+                        "BUY",
+                        0.82,
+                        f"Cup & Handle breakout — cup depth "
+                        f"{((left_rim - mid_point) / left_rim * 100):.1f}%",
+                    )
         return self._not_triggered()
 
 

@@ -355,9 +355,9 @@ def screen_universe(
 
     timeframe = "1d" if market_type == "indian" else "4h"
 
-    print(f"\n{'='*60}")
+    print(f"\n{'=' * 60}")
     print(f"🔍 UNIVERSE SCREENER — {market_type.upper()} MARKET ({timeframe})")
-    print(f"{'='*60}")
+    print(f"{'=' * 60}")
 
     # Step 1: Bulk Fetch
     if market_type == "indian":

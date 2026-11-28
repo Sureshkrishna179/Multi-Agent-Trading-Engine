@@ -5,7 +5,6 @@ Volume-Based Strategies (#72–#81)
 """
 
 import pandas as pd
-import numpy as np
 import ta
 from src.agents.strategies import BaseStrategy, MarketRegime
 
@@ -30,9 +29,17 @@ class VolumeSpikeBreakout(BaseStrategy):
         if vol_ratio > 3:
             price_change = (curr["close"] - curr["open"]) / curr["open"] * 100
             if price_change > 1:
-                return self._triggered("BUY", min(0.85, vol_ratio * 0.15), f"Volume spike {vol_ratio:.1f}x avg + {price_change:.1f}% up — institutional buying")
+                return self._triggered(
+                    "BUY",
+                    min(0.85, vol_ratio * 0.15),
+                    f"Volume spike {vol_ratio:.1f}x avg + {price_change:.1f}% up — institutional buying",
+                )
             elif price_change < -1:
-                return self._triggered("SELL", min(0.85, vol_ratio * 0.15), f"Volume spike {vol_ratio:.1f}x avg + {price_change:.1f}% down — institutional selling")
+                return self._triggered(
+                    "SELL",
+                    min(0.85, vol_ratio * 0.15),
+                    f"Volume spike {vol_ratio:.1f}x avg + {price_change:.1f}% down — institutional selling",
+                )
         return self._not_triggered()
 
 
@@ -51,7 +58,7 @@ class OBVTrend(BaseStrategy):
         obv = ta.volume.OnBalanceVolumeIndicator(df["close"], df["volume"]).on_balance_volume()
         obv_sma = obv.rolling(20).mean()
         curr_obv, curr_sma = obv.iloc[-1], obv_sma.iloc[-1]
-        prev_obv, prev_sma = obv.iloc[-5], obv_sma.iloc[-5]
+        prev_obv, _prev_sma = obv.iloc[-5], obv_sma.iloc[-5]  # noqa: F841
 
         if pd.notna(curr_obv) and pd.notna(curr_sma):
             if curr_obv > curr_sma and curr_obv > prev_obv:
@@ -84,7 +91,8 @@ class OBVDivergence(BaseStrategy):
         if pd.notna(recent_obv) and pd.notna(prior_obv):
             # Bullish divergence: price down, OBV up
             if recent_price < prior_price and recent_obv > prior_obv:
-                return self._triggered("BUY", 0.72, "OBV bullish divergence — smart money accumulating while price drops")
+                return self._triggered(
+                    "BUY", 0.72, "OBV bullish divergence — smart money accumulating while price drops")
             # Bearish divergence: price up, OBV down
             if recent_price > prior_price and recent_obv < prior_obv:
                 return self._triggered("SELL", 0.72, "OBV bearish divergence — distribution while price rises")
@@ -140,9 +148,14 @@ class VWAPReversion(BaseStrategy):
         if pd.notna(curr_vwap) and pd.notna(atr) and atr > 0:
             deviation = (price - curr_vwap) / atr
             if deviation > 2:
-                return self._triggered("SELL", min(0.7, deviation * 0.25), f"Price {deviation:.1f}x ATR above VWAP — reversion expected")
+                return self._triggered("SELL", min(0.7, deviation *
+                                                   0.25), f"Price {deviation:.1f}x ATR above VWAP — reversion expected")
             if deviation < -2:
-                return self._triggered("BUY", min(0.7, abs(deviation) * 0.25), f"Price {abs(deviation):.1f}x ATR below VWAP — reversion expected")
+                return self._triggered(
+                    "BUY",
+                    min(0.7, abs(deviation) * 0.25),
+                    f"Price {abs(deviation):.1f}x ATR below VWAP — reversion expected",
+                )
         return self._not_triggered()
 
 

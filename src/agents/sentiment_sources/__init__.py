@@ -12,10 +12,10 @@ class BaseSentimentSource(ABC):
     """
     Abstract base class for all sentiment sources.
     """
-    
+
     name: str = "BaseSource"
     category: str = "unknown"  # e.g., "news", "reddit", "twitter"
-    
+
     @abstractmethod
     def fetch_data(self, symbol: str, market_type: str = "indian") -> Dict[str, Any]:
         """
@@ -23,7 +23,7 @@ class BaseSentimentSource(ABC):
         Returns a dictionary containing raw data or parsed insights.
         """
         pass
-    
+
     @abstractmethod
     def analyze_sentiment(self, data: Dict[str, Any]) -> float:
         """
@@ -31,7 +31,7 @@ class BaseSentimentSource(ABC):
         0 = Extreme Fear/Bearish, 100 = Extreme Greed/Bullish, 50 = Neutral.
         """
         pass
-        
+
     def evaluate(self, symbol: str, market_type: str = "indian") -> Dict[str, Any]:
         """
         Main pipeline: fetches data and computes the score.
@@ -49,9 +49,9 @@ class BaseSentimentSource(ABC):
                     "data_points": 0,
                     "status": "NO_DATA"
                 }
-                
+
             score = self.analyze_sentiment(data)
-            
+
             return {
                 "score": score,
                 "source": self.name,
@@ -83,7 +83,7 @@ class SentimentSourceRegistry:
     @classmethod
     def get_all(cls) -> List[BaseSentimentSource]:
         return cls._sources
-    
+
     @classmethod
     def get_by_category(cls, category: str) -> List[BaseSentimentSource]:
         return [s for s in cls._sources if s.category == category]

@@ -10,10 +10,12 @@ import streamlit as st
 
 # ── Global Terminal CSS ──────────────────────────────────────────────────────
 
-TERMINAL_CSS = """
+TERMINAL_CSS = (
+    """
 <style>
 /* ── Global Dark Terminal ── */
-@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;600;700&family=Inter:wght@300;400;500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;600;700"""
+    """&family=Inter:wght@300;400;500;600&display=swap');
 
 html, body, [class*="css"] {
     background-color: #0a0a0f !important;
@@ -404,6 +406,7 @@ summary {
 }
 </style>
 """
+)
 
 
 def inject_css():
@@ -415,7 +418,9 @@ def render_terminal_header(title: str, subtitle: str, market: str = "PAPER"):
     <div class="terminal-header">
         <div>
             <div class="terminal-logo">⬡ {title}</div>
-            <div style="font-size:11px;color:#4b5563;font-family:'JetBrains Mono',monospace;margin-top:2px;">{subtitle}</div>
+            <div style="font-size:11px;color:#4b5563;font-family:'JetBrains Mono',monospace;margin-top:2px;">
+                {subtitle}
+            </div>
         </div>
         <div class="terminal-status">{market} · 8-AGENT DAG</div>
     </div>
@@ -435,7 +440,7 @@ def render_portfolio_hero(capital: float, pnl: float, positions: int, trades: in
         <div style="text-align:center;">
             <div class="pnl-label">Daily PnL</div>
             <div class="pnl-amount {pnl_class}">{pnl_sign}{currency}{pnl:,.2f}</div>
-            <div class="pnl-sub">{pnl_sign}{(pnl/max(capital,1)*100):.2f}% today</div>
+            <div class="pnl-sub">{pnl_sign}{(pnl / max(capital, 1) * 100):.2f}% today</div>
         </div>
         <div style="text-align:right;">
             <div class="stat-pill" style="text-align:right;">
@@ -444,20 +449,30 @@ def render_portfolio_hero(capital: float, pnl: float, positions: int, trades: in
             </div>
             <div style="margin-top:8px;">
                 <div class="pnl-label">Total Trades</div>
-                <div style="font-family:'JetBrains Mono',monospace;font-size:20px;font-weight:600;color:#e2e8f0;">{trades}</div>
+                <div style="font-family:'JetBrains Mono',monospace;font-size:20px;font-weight:600;color:#e2e8f0;">
+                    {trades}
+                </div>
             </div>
         </div>
     </div>
     """, unsafe_allow_html=True)
 
 
-def render_signal_banner(symbol: str, action: str, score: float, strength: str, price: float, currency: str = "₹", pipeline_time: float = 0):
+def render_signal_banner(
+        symbol: str,
+        action: str,
+        score: float,
+        strength: str,
+        price: float,
+        currency: str = "₹",
+        pipeline_time: float = 0):
     css_class = action.lower() if action in ("BUY", "SELL") else "hold"
     price_str = f"{currency}{price:,.2f}" if price > 0 else "N/A"
     st.markdown(f"""
     <div class="signal-banner {css_class}">
         <div>
-            <div style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#6b7280;text-transform:uppercase;letter-spacing:2px;margin-bottom:4px;">
+            <div style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#6b7280;
+                text-transform:uppercase;letter-spacing:2px;margin-bottom:4px;">
                 {symbol}  ·  {price_str}
             </div>
             <div class="signal-action {css_class}">{action}</div>
@@ -465,21 +480,23 @@ def render_signal_banner(symbol: str, action: str, score: float, strength: str, 
         </div>
         <div style="text-align:right;">
             <div class="signal-badge {css_class}">{strength}</div>
-            <div style="font-family:'JetBrains Mono',monospace;font-size:10px;color:#374151;margin-top:8px;">⚡ {pipeline_time}s</div>
+            <div style="font-family:'JetBrains Mono',monospace;font-size:10px;color:#374151;margin-top:8px;">
+                ⚡ {pipeline_time}s
+            </div>
         </div>
     </div>
     """, unsafe_allow_html=True)
 
 
 def render_agent_panel(agent_votes: dict, ml_health: dict):
-    agent_icons = {
-        "agent_1_technical":  ("01", "Technical Observer"),
-        "agent_2_sentiment":  ("02", "Sentiment Analyst"),
-        "agent_3_strategy":   ("03", "Strategy Engine"),
-        "agent_5_fundamental":("05", "Fundamental Analyst"),
-        "agent_6_debate":     ("06", "Bull vs Bear Judge"),
-        "agent_7_ml":         ("07", "ML Brain (XGBoost)"),
-        "agent_8_optimizer":  ("08", "Alpha Optimizer"),
+    _agent_icons = {  # noqa: F841
+        "agent_1_technical": ("01", "Technical Observer"),
+        "agent_2_sentiment": ("02", "Sentiment Analyst"),
+        "agent_3_strategy": ("03", "Strategy Engine"),
+        "agent_5_fundamental": ("05", "Fundamental Analyst"),
+        "agent_6_debate": ("06", "Bull vs Bear Judge"),
+        "agent_7_ml": ("07", "ML Brain (XGBoost)"),
+        "agent_8_optimizer": ("08", "Alpha Optimizer"),
     }
 
     rows_html = ""
@@ -571,4 +588,3 @@ def render_vol_alert(msg: str):
 
 def render_stock_divider(symbol: str):
     st.markdown(f'<div class="stock-header">{symbol}</div>', unsafe_allow_html=True)
-

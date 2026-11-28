@@ -139,7 +139,8 @@ def debate(symbol: str, tech_data: dict, sent_data: dict, strat_data: dict, fund
     prompt = f"""
     You are an elite, gritty Wall Street trading desk evaluating a potential trade for {symbol}.
     Forget the robotic corporate speak — talk like real, battle-tested traders who have skin in the game.
-    Use trading floor slang (e.g., "catching a falling knife", "bull trap", "fading the retail crowd", "smart money", "liquidity grab", "bagholder").
+    Use trading floor slang (e.g., "catching a falling knife", "bull trap",
+    "fading the retail crowd", "smart money", "liquidity grab", "bagholder").
 
     Data context for {symbol}:
     {context}
@@ -147,13 +148,17 @@ def debate(symbol: str, tech_data: dict, sent_data: dict, strat_data: dict, fund
     Generate your response EXACTLY in this format:
 
     BULL CASE:
-    (Write 2-3 sentences from the perspective of an aggressive, hyper-bullish trader arguing WHY we must buy this immediately. Sound incredibly convicted and use slang.)
+    (Write 2-3 sentences from the perspective of an aggressive, hyper-bullish trader
+    arguing WHY we must buy this immediately. Sound incredibly convicted and use slang.)
 
     BEAR CASE:
-    (Write 2-3 sentences from the perspective of a cynical, heavily-short bear arguing WHY this is a terrible idea and will crash. Sound ruthless and skeptical.)
+    (Write 2-3 sentences from the perspective of a cynical, heavily-short bear
+    arguing WHY this is a terrible idea and will crash. Sound ruthless and skeptical.)
 
     JUDGE:
-    (Write 2-3 sentences as the veteran Desk Manager breaking up the argument. Weigh the risks, cut the BS, and make a final call to BUY, SELL, or HOLD based purely on the data. Sound authoritative, experienced, and decisive.)
+    (Write 2-3 sentences as the veteran Desk Manager breaking up the argument.
+    Weigh the risks, cut the BS, and make a final call to BUY, SELL, or HOLD
+    based purely on the data. Sound authoritative, experienced, and decisive.)
 
     FINAL_ACTION: (BUY, SELL, or HOLD)
     FINAL_CONFIDENCE: (0.0 to 1.0)

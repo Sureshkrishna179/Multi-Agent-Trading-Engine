@@ -27,13 +27,13 @@ from src.agents.strategies import (
 
 # Import all strategy modules to trigger auto-registration
 from src.agents.strategies import candlestick_patterns  # noqa: F401 — 31 strategies
-from src.agents.strategies import trend_following        # noqa: F401 — 15 strategies
-from src.agents.strategies import momentum               # noqa: F401 — 15 strategies
-from src.agents.strategies import volatility              # noqa: F401 — 10 strategies
-from src.agents.strategies import volume_based            # noqa: F401 — 10 strategies
-from src.agents.strategies import chart_patterns          # noqa: F401 — 15 strategies
-from src.agents.strategies import mean_reversion          # noqa: F401 — 5 strategies
-from src.agents.strategies import sentiment_hybrid        # noqa: F401 — 10 strategies
+from src.agents.strategies import trend_following  # noqa: F401 — 15 strategies
+from src.agents.strategies import momentum  # noqa: F401 — 15 strategies
+from src.agents.strategies import volatility  # noqa: F401 — 10 strategies
+from src.agents.strategies import volume_based  # noqa: F401 — 10 strategies
+from src.agents.strategies import chart_patterns  # noqa: F401 — 15 strategies
+from src.agents.strategies import mean_reversion  # noqa: F401 — 5 strategies
+from src.agents.strategies import sentiment_hybrid  # noqa: F401 — 10 strategies
 
 
 def _compute_extended_indicators(df: pd.DataFrame) -> pd.DataFrame:
@@ -43,7 +43,9 @@ def _compute_extended_indicators(df: pd.DataFrame) -> pd.DataFrame:
     """
     if "adx" not in df.columns:
         try:
-            adx_ind = ta.trend.ADXIndicator(df["high"], df["low"], df["close"], window=14)
+            adx_ind = ta.trend.ADXIndicator(
+                df["high"], df["low"], df["close"], window=14
+            )
             df["adx"] = adx_ind.adx()
         except Exception:
             pass
@@ -163,31 +165,49 @@ def select_top_signal(confluence: dict) -> dict:
 
     if buy_score > sell_score and buy_count >= min_confluence:
         # Sort by confidence, take top strategies for reasoning
-        top = sorted(confluence["buy_strategies"], key=lambda s: s.confidence * s.weight, reverse=True)
+        top = sorted(
+            confluence["buy_strategies"],
+            key=lambda s: s.confidence * s.weight,
+            reverse=True,
+        )
         top_names = [s.strategy_name for s in top[:5]]
         top_reasons = [s.reasoning for s in top[:3]]
         overall_conf = min(0.95, buy_score / (buy_score + sell_score + 0.01))
         return {
             "action": "BUY",
-            "confidence": round(overall_conf, 4),
+            "confidence": round(
+                overall_conf,
+                4),
             "strategy": "CONFLUENCE_BUY",
             "top_strategies": top_names,
-            "reasoning": f"{buy_count} strategies agree on BUY (score: {buy_score:.2f} vs SELL: {sell_score:.2f}). Top signals: {'; '.join(top_reasons)}",
+            "reasoning": f"{buy_count} strategies agree on BUY (score: {
+                buy_score:.2f} vs SELL: {
+                sell_score:.2f}). Top signals: {
+                    '; '.join(top_reasons)}",
             "confluence_buy": buy_count,
             "confluence_sell": sell_count,
         }
 
     if sell_score > buy_score and sell_count >= min_confluence:
-        top = sorted(confluence["sell_strategies"], key=lambda s: s.confidence * s.weight, reverse=True)
+        top = sorted(
+            confluence["sell_strategies"],
+            key=lambda s: s.confidence * s.weight,
+            reverse=True,
+        )
         top_names = [s.strategy_name for s in top[:5]]
         top_reasons = [s.reasoning for s in top[:3]]
         overall_conf = min(0.95, sell_score / (buy_score + sell_score + 0.01))
         return {
             "action": "SELL",
-            "confidence": round(overall_conf, 4),
+            "confidence": round(
+                overall_conf,
+                4),
             "strategy": "CONFLUENCE_SELL",
             "top_strategies": top_names,
-            "reasoning": f"{sell_count} strategies agree on SELL (score: {sell_score:.2f} vs BUY: {buy_score:.2f}). Top signals: {'; '.join(top_reasons)}",
+            "reasoning": f"{sell_count} strategies agree on SELL (score: {
+                sell_score:.2f} vs BUY: {
+                buy_score:.2f}). Top signals: {
+                    '; '.join(top_reasons)}",
             "confluence_buy": buy_count,
             "confluence_sell": sell_count,
         }
@@ -196,7 +216,9 @@ def select_top_signal(confluence: dict) -> dict:
         "action": "HOLD",
         "confidence": 0.0,
         "strategy": "CAPITAL_PRESERVATION",
-        "reasoning": f"No clear confluence. BUY: {buy_count} strategies ({buy_score:.2f}), SELL: {sell_count} ({sell_score:.2f}). Waiting for stronger signal.",
+        "reasoning": f"No clear confluence. BUY: {buy_count} strategies ({
+            buy_score:.2f}), SELL: {sell_count} ({
+            sell_score:.2f}). Waiting for stronger signal.",
         "confluence_buy": buy_count,
         "confluence_sell": sell_count,
     }
@@ -213,7 +235,12 @@ def compute_trade_levels(
     """
     action = signal.get("action", "HOLD")
     if action == "HOLD" or not current_price or current_price <= 0:
-        return {"entry_price": None, "stop_loss": None, "take_profit": None, "risk_reward_ratio": None}
+        return {
+            "entry_price": None,
+            "stop_loss": None,
+            "take_profit": None,
+            "risk_reward_ratio": None,
+        }
 
     if atr and atr > 0:
         sl_distance = atr * 1.5
@@ -229,7 +256,12 @@ def compute_trade_levels(
         sl_raw = current_price + sl_distance
         tp_raw = max(1e-10, current_price - tp_distance)
     else:
-        return {"entry_price": None, "stop_loss": None, "take_profit": None, "risk_reward_ratio": None}
+        return {
+            "entry_price": None,
+            "stop_loss": None,
+            "take_profit": None,
+            "risk_reward_ratio": None,
+        }
 
     risk = abs(current_price - sl_raw)
     reward = abs(tp_raw - current_price)

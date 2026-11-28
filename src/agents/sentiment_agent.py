@@ -14,7 +14,7 @@ from src import config
 import src.agents.sentiment_sources.news_rss
 import src.agents.sentiment_sources.reddit_source
 import src.agents.sentiment_sources.twitter_source
-import src.agents.sentiment_sources.coingecko_source
+import src.agents.sentiment_sources.coingecko_source  # noqa: F401
 
 
 def analyze(symbol: str, market_type: str = "indian") -> Dict[str, Any]:
@@ -22,7 +22,7 @@ def analyze(symbol: str, market_type: str = "indian") -> Dict[str, Any]:
     Main entry point for Agent 2.
     Queries all registered sources concurrently and computes a weighted final score.
     """
-    print(f"   → Agent 2: Gathering sentiment from multi-source network...")
+    print("   → Agent 2: Gathering sentiment from multi-source network...")
 
     active_sources = [
         source
@@ -66,21 +66,21 @@ def analyze(symbol: str, market_type: str = "indian") -> Dict[str, Any]:
     for cat in category_scores:
         if category_counts[cat] > 0:
             final_category_scores[cat] = category_scores[cat] / category_counts[cat]
-            
+
     # Apply global weights
     total_weight = 0.0
     final_score = 0.0
-    
+
     for cat, score in final_category_scores.items():
-        weight = config.SENTIMENT_WEIGHTS.get(cat, 0.1) # Default 10% if unknown
+        weight = config.SENTIMENT_WEIGHTS.get(cat, 0.1)  # Default 10% if unknown
         final_score += score * weight
         total_weight += weight
-        
+
     if total_weight > 0:
         final_score = final_score / total_weight
     else:
-        final_score = 50.0 # Neutral fallback
-        
+        final_score = 50.0  # Neutral fallback
+
     # Check for extreme shock
     sentiment_label = "NEUTRAL"
     if final_score < 20:
@@ -91,7 +91,7 @@ def analyze(symbol: str, market_type: str = "indian") -> Dict[str, Any]:
         sentiment_label = "EXTREME_GREED"
     elif final_score > 60:
         sentiment_label = "BULLISH"
-        
+
     live_sources = [r for r in results if r.get("score") is not None]
     dead_sources = [r["source"] for r in results if r.get("score") is None]
 

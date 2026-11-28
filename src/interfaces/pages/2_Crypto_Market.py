@@ -1,20 +1,19 @@
+from src.interfaces.terminal_ui import (
+    inject_css, render_terminal_header, render_portfolio_hero,
+    render_signal_banner, render_agent_panel, render_debate,
+    render_risk_box, render_vol_alert, render_stock_divider
+)
+from src.connectors.live_ticker import check_volatility, get_recent_alerts
+from src.agents import risk_executor_agent
+from src.pipeline import run_pipeline
+from src import config
+import streamlit as st
 import sys
 from pathlib import Path
 root_dir = Path(__file__).resolve().parent.parent.parent.parent
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
-import streamlit as st
-import pandas as pd
-from src import config
-from src.pipeline import run_pipeline
-from src.agents import risk_executor_agent
-from src.connectors.live_ticker import check_volatility, get_recent_alerts
-from src.interfaces.terminal_ui import (
-    inject_css, render_terminal_header, render_portfolio_hero,
-    render_signal_banner, render_agent_panel, render_debate,
-    render_risk_box, render_vol_alert, render_stock_divider
-)
 
 st.set_page_config(page_title="Crypto Terminal", page_icon="₿", layout="wide")
 inject_css()
@@ -52,9 +51,20 @@ with tab1:
     symbols_to_run = [custom_symbol.strip().upper()] if run_single else []
 
 with tab2:
-    st.markdown(f'<div style="font-family:\'JetBrains Mono\',monospace;font-size:11px;color:#6b7280;margin-bottom:8px;">WATCHLIST · {len(config.CRYPTO_WATCHLIST)} PAIRS</div>', unsafe_allow_html=True)
+    st.markdown(
+        (
+            '<div style="font-family:\'JetBrains Mono\',monospace;'
+            'font-size:11px;color:#6b7280;margin-bottom:8px;">'
+            f'WATCHLIST · {len(config.CRYPTO_WATCHLIST)} PAIRS</div>'
+        ),
+        unsafe_allow_html=True,
+    )
     chip_html = " ".join([
-        f'<span style="display:inline-block;padding:2px 10px;background:#111120;border:1px solid #1e1e2e;border-radius:4px;font-size:11px;color:#9ca3af;font-family:\'JetBrains Mono\',monospace;margin:2px;">{s}</span>'
+        (
+            '<span style="display:inline-block;padding:2px 10px;background:#111120;'
+            'border:1px solid #1e1e2e;border-radius:4px;font-size:11px;color:#9ca3af;'
+            f'font-family:\'JetBrains Mono\',monospace;margin:2px;">{s}</span>'
+        )
         for s in config.CRYPTO_WATCHLIST
     ])
     st.markdown(chip_html, unsafe_allow_html=True)
@@ -71,18 +81,18 @@ if symbols_to_run:
             try:
                 res = run_pipeline(symbol, "crypto")
 
-                tech      = res["agent_1_technical"]
-                sent      = res["agent_2_sentiment"]
-                debate    = res["agent_6_debate"]
-                risk      = res["agent_4_risk_execution"]["risk_validation"]
+                tech = res["agent_1_technical"]
+                sent = res["agent_2_sentiment"]
+                debate = res["agent_6_debate"]
+                risk = res["agent_4_risk_execution"]["risk_validation"]
                 consensus = res.get("consensus", {})
                 ml_health = res.get("ml_health", {})
                 pipeline_time = res.get("pipeline_time_seconds", 0)
 
-                score     = consensus.get("consensus_score", 0)
-                action    = consensus.get("consensus_action", "HOLD")
-                strength  = consensus.get("strength", "WEAK")
-                price     = tech.get("latest_price", 0)
+                score = consensus.get("consensus_score", 0)
+                action = consensus.get("consensus_action", "HOLD")
+                strength = consensus.get("strength", "WEAK")
+                price = tech.get("latest_price", 0)
 
                 vol_alert = check_volatility(symbol, price, "crypto")
                 if vol_alert:
@@ -112,7 +122,8 @@ if symbols_to_run:
                 opt_active = res.get("agent_8_optimizer", {}).get("active_alpha_strategies", 0)
 
                 st.markdown(f"""
-                <div style="display:flex;gap:8px;font-family:'JetBrains Mono',monospace;font-size:11px;color:#4b5563;padding:4px 0 12px 0;flex-wrap:wrap;">
+                <div style="display:flex;gap:8px;font-family:'JetBrains Mono',monospace;
+                    font-size:11px;color:#4b5563;padding:4px 0 12px 0;flex-wrap:wrap;">
                     <span>📡 SENTIMENT {sent_score}/100 · {live_src}/{total_src} live sources · blocked: {blocked}</span>
                     <span style="color:#1e1e2e;">|</span>
                     <span>🧠 ML {ml_act} {ml_conf:.0%}</span>
@@ -122,6 +133,19 @@ if symbols_to_run:
                 """, unsafe_allow_html=True)
 
             except Exception as e:
-                st.markdown(f'<div style="color:#ef4444;font-family:\'JetBrains Mono\',monospace;font-size:12px;padding:8px 0;">✗ Error: {e}</div>', unsafe_allow_html=True)
+                st.markdown(
+                    (
+                        '<div style="color:#ef4444;font-family:\'JetBrains Mono\',monospace;'
+                        f'font-size:12px;padding:8px 0;">✗ Error: {e}</div>'
+                    ),
+                    unsafe_allow_html=True,
+                )
 
-    st.markdown(f'<div style="font-family:\'JetBrains Mono\',monospace;font-size:11px;color:#22c55e;text-align:center;padding:16px;">✓ SCAN COMPLETE · {len(symbols_to_run)} PAIRS ANALYZED</div>', unsafe_allow_html=True)
+    st.markdown(
+        (
+            '<div style="font-family:\'JetBrains Mono\',monospace;font-size:11px;'
+            'color:#22c55e;text-align:center;padding:16px;">'
+            f'✓ SCAN COMPLETE · {len(symbols_to_run)} PAIRS ANALYZED</div>'
+        ),
+        unsafe_allow_html=True,
+    )

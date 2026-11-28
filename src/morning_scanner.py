@@ -9,6 +9,9 @@ Run this script at 8:45 AM IST (Indian Market) or anytime for Crypto (24/7).
 Usage: python -m src.morning_scanner
 """
 
+from src.pipeline import run_pipeline
+from src.screener import screen_universe
+from src import config
 import sys
 import os
 import json
@@ -21,9 +24,6 @@ root_dir = Path(__file__).resolve().parent.parent
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
-from src import config
-from src.screener import screen_universe
-from src.pipeline import run_pipeline
 
 CACHE_DIR = ".cache"
 REPORT_FILE = os.path.join(CACHE_DIR, "morning_report.json")
@@ -39,17 +39,17 @@ def run_morning_scan(top_per_market: int = 5) -> dict:
     print("\n" + "=" * 65)
     print("🌅 MORNING PRE-MARKET SCANNER (3-Step Funnel)")
     print("=" * 65)
-    
+
     ist_offset = timedelta(hours=5, minutes=30)
     now_ist = datetime.now(timezone.utc) + ist_offset
     print(f"   Scan Time: {now_ist.strftime('%Y-%m-%d %I:%M %p IST')}")
-    
+
     all_results = []
-    
+
     # ── Step 1 & 2: Screen Indian Market ──
     print(f"\n🇮🇳 Screening {len(config.INDIAN_WATCHLIST)} Indian Stocks...")
     indian_picks = screen_universe("indian", top_n=top_per_market)
-    
+
     print(f"\n🧠 Running 8-Agent Committee on Top {len(indian_picks)} Indian Breakouts...")
     for pick in indian_picks:
         symbol = pick["symbol"]
@@ -58,7 +58,7 @@ def run_morning_scan(top_per_market: int = 5) -> dict:
             res = run_pipeline(symbol, "indian", df=pick.get("df"), current_price=pick.get("latest_price"))
             consensus = res.get("consensus", {})
             risk = res.get("agent_4_risk_execution", {}).get("risk_validation", {})
-            
+
             entry = {
                 "symbol": symbol,
                 "market": "indian",
@@ -78,11 +78,11 @@ def run_morning_scan(top_per_market: int = 5) -> dict:
             print(f"✅ {consensus.get('consensus_action', 'HOLD')} ({consensus.get('strength', '')})")
         except Exception as e:
             print(f"❌ Error: {e}")
-    
+
     # ── Step 1 & 2: Screen Crypto Market ──
     print(f"\n₿ Screening {len(config.CRYPTO_WATCHLIST)} Crypto Pairs...")
     crypto_picks = screen_universe("crypto", top_n=top_per_market)
-    
+
     print(f"\n🧠 Running 8-Agent Committee on Top {len(crypto_picks)} Crypto Breakouts...")
     for pick in crypto_picks:
         symbol = pick["symbol"]
@@ -91,7 +91,7 @@ def run_morning_scan(top_per_market: int = 5) -> dict:
             res = run_pipeline(symbol, "crypto", df=pick.get("df"), current_price=pick.get("latest_price"))
             consensus = res.get("consensus", {})
             risk = res.get("agent_4_risk_execution", {}).get("risk_validation", {})
-            
+
             entry = {
                 "symbol": symbol,
                 "market": "crypto",
@@ -111,10 +111,10 @@ def run_morning_scan(top_per_market: int = 5) -> dict:
             print(f"✅ {consensus.get('consensus_action', 'HOLD')} ({consensus.get('strength', '')})")
         except Exception as e:
             print(f"❌ Error: {e}")
-    
+
     # ── Rank by absolute consensus score ──
     all_results.sort(key=lambda x: abs(x["consensus_score"]), reverse=True)
-    
+
     # ── Build Report ──
     report = {
         "scan_time": now_ist.strftime("%Y-%m-%d %I:%M %p IST"),
@@ -129,7 +129,7 @@ def run_morning_scan(top_per_market: int = 5) -> dict:
             "hold_signals": len([r for r in all_results if r["consensus_action"] == "HOLD"]),
         }
     }
-    
+
     # ── Save to Cache ──
     os.makedirs(CACHE_DIR, exist_ok=True)
     try:
@@ -138,7 +138,7 @@ def run_morning_scan(top_per_market: int = 5) -> dict:
         print(f"\n💾 Report saved to {REPORT_FILE}")
     except Exception as e:
         print(f"\n⚠️ Could not save report: {e}")
-    
+
     # ── Print Summary ──
     print("\n" + "=" * 65)
     print("🏆 TOP 5 ALPHA PICKS")
@@ -147,12 +147,12 @@ def run_morning_scan(top_per_market: int = 5) -> dict:
         emoji = "🟢" if pick["consensus_action"] == "BUY" else "🔴" if pick["consensus_action"] == "SELL" else "⚪"
         print(f"  #{i} {emoji} {pick['symbol']:15s} [{pick['market'].upper()}] → {pick['consensus_action']} "
               f"(Score: {pick['consensus_score']:.2f}, Strength: {pick['strength']})")
-    
+
     print(f"\n📊 Summary: {report['summary']['buy_signals']} BUY | "
           f"{report['summary']['sell_signals']} SELL | "
           f"{report['summary']['hold_signals']} HOLD")
     print("=" * 65)
-    
+
     return report
 
 

@@ -6,7 +6,7 @@ Production-grade pipeline using concurrent execution.
 Architecture (Directed Acyclic Graph):
                     ┌─ Agent 1 (Technical)  ─┐
                     ├─ Agent 2 (Sentiment)   ─┤
-  Fetch Data ──────>├─ Agent 5 (Fundamental) ─├──> Agent 3 (Strategy) ──> Agent 6 (Debate) ──> Consensus ──> Agent 4 (Risk)
+  Fetch Data ──────>├─ Agent 5 (Fundamental) ─├──> Agent 3 (Strategy) ─> Agent 6 (Debate) ─> Consensus ─> Agent 4 (Risk)
                     ├─ Agent 7 (ML Brain)    ─┤
                     └─ Agent 8 (Optimizer)   ─┘
                          PARALLEL LAYER              SEQUENTIAL LAYER
@@ -19,7 +19,16 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from src import config
 from src.connectors import indian_market, crypto_market
-from src.agents import technical_agent, sentiment_agent, strategy_agent, risk_executor_agent, fundamental_agent, debate_agent, ml_agent, strategy_optimizer
+from src.agents import (
+    technical_agent,
+    sentiment_agent,
+    strategy_agent,
+    risk_executor_agent,
+    fundamental_agent,
+    debate_agent,
+    ml_agent,
+    strategy_optimizer,
+)
 from src.agents.agent_charter import compute_consensus
 from src.agents.ml_monitor import log_prediction, get_model_health
 
@@ -123,9 +132,9 @@ def run_pipeline(symbol: str, market_type: str, df=None, current_price: float = 
         "agent_3_strategy": strat_result,
         "agent_6_debate": debate_result,
     }
-    
+
     consensus = compute_consensus(raw_results)
-    
+
     # ══════════════════════════════════════════════════════════════
     # PHASE 5: AGENT 4 — RISK GUARDIAN (Final Gatekeeper)
     # Has absolute VETO power over any trade.
@@ -135,7 +144,7 @@ def run_pipeline(symbol: str, market_type: str, df=None, current_price: float = 
     # Strategy agent won't provide a stop-loss. We must generate one so Risk Guardian doesn't veto.
     stop_loss = strat_result.get("stop_loss")
     take_profit = strat_result.get("take_profit")
-    
+
     if not stop_loss and consensus["consensus_action"] in ["BUY", "SELL"]:
         atr = tech_result.get("indicators", {}).get("atr_14")
         if atr and atr > 0:
@@ -164,20 +173,31 @@ def run_pipeline(symbol: str, market_type: str, df=None, current_price: float = 
         "action": consensus["consensus_action"],
         "confidence": consensus["confidence"],
         "entry_price": config.round_price(current_price),
-        "reasoning": f"Weighted Consensus: {consensus['strength']} {consensus['consensus_action']} (Score: {consensus['consensus_score']:.2f})",
+        "reasoning": f"Weighted Consensus: {
+            consensus['strength']} {
+            consensus['consensus_action']} (Score: {
+                consensus['consensus_score']:.2f})",
         "stop_loss": stop_loss,
         "take_profit": take_profit,
         "risk_reward_ratio": rr_ratio,
         "consensus_score": consensus["consensus_score"],
-        "consensus_action": f"{consensus['strength']} {consensus['consensus_action']}",
+        "consensus_action": f"{
+            consensus['strength']} {
+            consensus['consensus_action']}",
         "debate": {
-            "bull": debate_result.get("bull_case", "N/A"),
-            "bear": debate_result.get("bear_case", "N/A"),
-            "judge": debate_result.get("judge_decision", "N/A"),
+            "bull": debate_result.get(
+                "bull_case",
+                "N/A"),
+            "bear": debate_result.get(
+                "bear_case",
+                "N/A"),
+            "judge": debate_result.get(
+                "judge_decision",
+                "N/A"),
             "model_used": debate_result.get("model_used"),
         },
     }
-    
+
     risk_result = risk_executor_agent.analyze(consensus_proposal, symbol, market_type)
 
     # ══════════════════════════════════════════════════════════════
@@ -186,18 +206,18 @@ def run_pipeline(symbol: str, market_type: str, df=None, current_price: float = 
     ml_action = ml_result.get("action", "HOLD")
     if ml_action != "HOLD":
         log_prediction(symbol, ml_action, current_price)
-    
+
     ml_health = get_model_health()
 
     pipeline_time = time.time() - pipeline_start
-    
+
     raw_results["consensus"] = consensus
     raw_results["agent_4_risk_execution"] = risk_result
     raw_results["ml_health"] = ml_health
     raw_results["pipeline_time_seconds"] = round(pipeline_time, 2)
-    
+
     print(f"   ⚡ Pipeline completed in {pipeline_time:.2f}s (Parallel DAG)")
-    
+
     return raw_results
 
 

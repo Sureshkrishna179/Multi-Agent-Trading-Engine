@@ -96,19 +96,19 @@ def _score_to_signal(score: float) -> float:
 def compute_consensus(pipeline_result: dict) -> dict:
     """
     Combines all 8 agent outputs into a single Weighted Consensus Score.
-    
+
     Each agent contributes a signal in the range [-1.0, +1.0]:
       - Positive = Bullish
       - Negative = Bearish
       - Zero     = Neutral / No opinion
-      
+
     The final consensus score is a weighted average of all agent signals.
-    
+
     Returns:
         dict with consensus_score, consensus_action, confidence, and per-agent breakdown.
     """
     agent_votes = {}
-    
+
     # ── Agent 1: Technical ──
     tech = pipeline_result.get("agent_1_technical", {})
     tech_signal = tech.get("technical_score", 0.0)
@@ -118,7 +118,7 @@ def compute_consensus(pipeline_result: dict) -> dict:
         "name": CHARTERS["agent_1_technical"]["name"],
         "raw_data": f"Score: {tech_signal:.2f}, Trend: {tech.get('trend', 'N/A')}",
     }
-    
+
     # ── Agent 2: Sentiment ──
     sent = pipeline_result.get("agent_2_sentiment", {})
     sent_score = sent.get("sentiment_score", 50)
@@ -130,7 +130,7 @@ def compute_consensus(pipeline_result: dict) -> dict:
         "name": CHARTERS["agent_2_sentiment"]["name"],
         "raw_data": f"Score: {sent_score}/100, Label: {sent.get('sentiment_label', 'N/A')}",
     }
-    
+
     # ── Agent 3: Strategy ──
     strat = pipeline_result.get("agent_3_strategy", {})
     strat_signal = _action_to_signal(strat.get("action", "HOLD"))
@@ -141,7 +141,7 @@ def compute_consensus(pipeline_result: dict) -> dict:
         "name": CHARTERS["agent_3_strategy"]["name"],
         "raw_data": f"Action: {strat.get('action', 'HOLD')}, Confidence: {strat_conf:.1%}",
     }
-    
+
     # ── Agent 5: Fundamental ──
     # For crypto, fundamental_agent returns score=0.0 and label="NEUTRAL" because
     # P/E / Debt-to-Equity don't exist for BTC/SOL. If we let this vote at full
@@ -149,8 +149,10 @@ def compute_consensus(pipeline_result: dict) -> dict:
     # Fix: detect the crypto neutral and zero-out the weight so it abstains.
     fund = pipeline_result.get("agent_5_fundamental", {})
     fund_label = fund.get("label", "")
-    is_fund_abstaining = (fund_label in ("NEUTRAL", "UNKNOWN") and
-                          fund.get("reasoning", "").startswith("Crypto fundamentals"))
+    is_fund_abstaining = (
+        fund_label in ("NEUTRAL", "UNKNOWN")
+        and fund.get("reasoning", "").startswith("Crypto fundamentals")
+    )
     fund_signal = _action_to_signal(fund.get("recommendation", "HOLD"))
     fund_effective_weight = 0.0 if is_fund_abstaining else CHARTERS["agent_5_fundamental"]["weight"]
     agent_votes["agent_5_fundamental"] = {
@@ -163,7 +165,7 @@ def compute_consensus(pipeline_result: dict) -> dict:
             else f"Recommendation: {fund.get('recommendation', 'N/A')}"
         ),
     }
-    
+
     # ── Agent 6: Debate Judge ──
     debate = pipeline_result.get("agent_6_debate", {})
     debate_signal = _action_to_signal(debate.get("final_action", "HOLD"))
@@ -174,25 +176,29 @@ def compute_consensus(pipeline_result: dict) -> dict:
         "name": CHARTERS["agent_6_debate"]["name"],
         "raw_data": f"Judge: {debate.get('final_action', 'HOLD')}, Confidence: {debate_conf:.1%}",
     }
-    
+
     # ── Agent 7: ML Brain (with MLOps Drift Check) ──
     ml = pipeline_result.get("agent_7_ml", {})
     ml_signal = _action_to_signal(ml.get("action", "HOLD"))
     ml_conf = ml.get("confidence", 0.0)
-    
+
     # MLOps: Dynamically adjust weight based on model health
     ml_health = get_model_health()
     dynamic_ml_weight = ml_health.get("ml_weight", CHARTERS["agent_7_ml"]["weight"])
     ml_status = ml_health.get("status", "HEALTHY")
     ml_accuracy = ml_health.get("accuracy_pct", "N/A")
-    
+
     agent_votes["agent_7_ml"] = {
         "signal": ml_signal * max(ml_conf, 0.5),
         "weight": dynamic_ml_weight,  # 0% if drifted, 25% if healthy
         "name": f"ML Brain ({ml_status})",
-        "raw_data": f"Action: {ml.get('action', 'HOLD')}, Bull: {ml.get('prob_bull', 0):.1%}, Bear: {ml.get('prob_bear', 0):.1%} | Health: {ml_status} ({ml_accuracy})",
+        "raw_data": (
+            f"Action: {ml.get('action', 'HOLD')}, "
+            f"Bull: {ml.get('prob_bull', 0):.1%}, Bear: {ml.get('prob_bear', 0):.1%} "
+            f"| Health: {ml_status} ({ml_accuracy})"
+        ),
     }
-    
+
     # ── Agent 8: Optimizer ──
     opt = pipeline_result.get("agent_8_optimizer", {})
     pruned = opt.get("pruned", 0)
@@ -205,16 +211,16 @@ def compute_consensus(pipeline_result: dict) -> dict:
         "name": CHARTERS["agent_8_optimizer"]["name"],
         "raw_data": f"Tested: {total}, Pruned: {pruned}, Active: {opt.get('active_alpha_strategies', 0)}",
     }
-    
+
     # ── Compute Weighted Consensus ──
     total_weight = sum(v["weight"] for v in agent_votes.values())
     if total_weight == 0:
         total_weight = 1.0
-        
+
     weighted_sum = sum(v["signal"] * v["weight"] for v in agent_votes.values())
     consensus_score = weighted_sum / total_weight
     consensus_score = max(-1.0, min(1.0, consensus_score))
-    
+
     # Determine action from consensus score
     if consensus_score > 0.15:
         consensus_action = "BUY"
@@ -222,10 +228,10 @@ def compute_consensus(pipeline_result: dict) -> dict:
         consensus_action = "SELL"
     else:
         consensus_action = "HOLD"
-    
+
     # Confidence is the absolute value of the score
     confidence = abs(consensus_score)
-    
+
     # Strength label
     if confidence > 0.6:
         strength = "VERY STRONG"
@@ -235,7 +241,7 @@ def compute_consensus(pipeline_result: dict) -> dict:
         strength = "MODERATE"
     else:
         strength = "WEAK"
-    
+
     return {
         "consensus_score": round(consensus_score, 4),
         "consensus_action": consensus_action,

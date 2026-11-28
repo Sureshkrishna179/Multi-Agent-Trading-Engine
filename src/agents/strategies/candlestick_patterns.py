@@ -6,8 +6,6 @@ Each detects a specific single/multi-candle formation and generates
 a BUY, SELL, or HOLD signal with confidence scoring.
 """
 
-import pandas as pd
-import numpy as np
 from src.agents.strategies import BaseStrategy, MarketRegime
 
 
@@ -17,21 +15,27 @@ def _body(candle) -> float:
     """Signed body: positive = green, negative = red."""
     return candle["close"] - candle["open"]
 
+
 def _body_size(candle) -> float:
     """Absolute body size."""
     return abs(candle["close"] - candle["open"])
 
+
 def _upper_wick(candle) -> float:
     return candle["high"] - max(candle["open"], candle["close"])
+
 
 def _lower_wick(candle) -> float:
     return min(candle["open"], candle["close"]) - candle["low"]
 
+
 def _range(candle) -> float:
     return candle["high"] - candle["low"]
 
+
 def _is_green(candle) -> bool:
     return candle["close"] > candle["open"]
+
 
 def _is_red(candle) -> bool:
     return candle["close"] < candle["open"]
@@ -116,7 +120,7 @@ class InvertedHammer(BaseStrategy):
         uw = _upper_wick(curr)
         lw = _lower_wick(curr)
         if body > 0 and uw > 2 * body and lw < body:
-            return self._triggered("BUY", 0.55, f"Inverted Hammer: upper wick {uw/body:.1f}x body")
+            return self._triggered("BUY", 0.55, f"Inverted Hammer: upper wick {uw / body:.1f}x body")
         return self._not_triggered()
 
 
@@ -137,7 +141,7 @@ class ShootingStar(BaseStrategy):
         uw = _upper_wick(curr)
         lw = _lower_wick(curr)
         if body > 0 and uw > 2 * body and lw < body:
-            return self._triggered("SELL", min(0.75, uw / body * 0.2), f"Shooting Star: wick {uw/body:.1f}x body")
+            return self._triggered("SELL", min(0.75, uw / body * 0.2), f"Shooting Star: wick {uw / body:.1f}x body")
         return self._not_triggered()
 
 
@@ -472,11 +476,11 @@ class RisingThreeMethods(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 5:
             return self._not_triggered()
-        c1, c2, c3, c4, c5 = [df.iloc[-5+i] for i in range(5)]
+        c1, c2, c3, c4, c5 = [df.iloc[-5 + i] for i in range(5)]
         if (_is_green(c1) and _body_size(c1) > _range(c1) * 0.5
                 and _is_green(c5) and _body_size(c5) > _range(c5) * 0.5
                 and c5["close"] > c1["close"]
-                and all(_body_size(df.iloc[-5+i]) < _body_size(c1) * 0.5 for i in [1, 2, 3])):
+                and all(_body_size(df.iloc[-5 + i]) < _body_size(c1) * 0.5 for i in [1, 2, 3])):
             return self._triggered("BUY", 0.72, "Rising Three Methods — bullish continuation pattern")
         return self._not_triggered()
 
@@ -493,11 +497,11 @@ class FallingThreeMethods(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 5:
             return self._not_triggered()
-        c1, c2, c3, c4, c5 = [df.iloc[-5+i] for i in range(5)]
+        c1, c2, c3, c4, c5 = [df.iloc[-5 + i] for i in range(5)]
         if (_is_red(c1) and _body_size(c1) > _range(c1) * 0.5
                 and _is_red(c5) and _body_size(c5) > _range(c5) * 0.5
                 and c5["close"] < c1["close"]
-                and all(_body_size(df.iloc[-5+i]) < _body_size(c1) * 0.5 for i in [1, 2, 3])):
+                and all(_body_size(df.iloc[-5 + i]) < _body_size(c1) * 0.5 for i in [1, 2, 3])):
             return self._triggered("SELL", 0.72, "Falling Three Methods — bearish continuation pattern")
         return self._not_triggered()
 

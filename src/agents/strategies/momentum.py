@@ -6,7 +6,6 @@ Measures speed and strength of price moves for timing entries.
 """
 
 import pandas as pd
-import numpy as np
 import ta
 from src.agents.strategies import BaseStrategy, MarketRegime
 
@@ -58,7 +57,7 @@ class RSIBullishDivergence(BaseStrategy):
 
         if pd.notna(recent_rsi_low) and pd.notna(prior_rsi_low):
             if recent_low < prior_low and recent_rsi_low > prior_rsi_low:
-                return self._triggered("BUY", 0.75, f"RSI bullish divergence — price lower low but RSI higher low")
+                return self._triggered("BUY", 0.75, "RSI bullish divergence — price lower low but RSI higher low")
         return self._not_triggered()
 
 
@@ -83,7 +82,7 @@ class RSIBearishDivergence(BaseStrategy):
 
         if pd.notna(recent_rsi_high) and pd.notna(prior_rsi_high):
             if recent_high > prior_high and recent_rsi_high < prior_rsi_high:
-                return self._triggered("SELL", 0.75, f"RSI bearish divergence — price higher high but RSI lower high")
+                return self._triggered("SELL", 0.75, "RSI bearish divergence — price higher high but RSI lower high")
         return self._not_triggered()
 
 

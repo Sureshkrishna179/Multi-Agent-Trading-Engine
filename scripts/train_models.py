@@ -16,10 +16,10 @@ Output:
     .models/training_report.json     — Accuracy & metrics report
 """
 
+from src import config
 import sys
 import os
 import json
-import time
 import argparse
 from pathlib import Path
 from datetime import datetime, timezone
@@ -42,7 +42,6 @@ except ImportError as e:
     print("   Install: pip install xgboost scikit-learn joblib ta")
     sys.exit(1)
 
-from src import config
 
 MODEL_DIR = ".models"
 REPORT_FILE = os.path.join(MODEL_DIR, "training_report.json")

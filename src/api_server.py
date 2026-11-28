@@ -5,6 +5,12 @@ Production REST & WebSocket API powering the custom React / HTML5 Dark Terminal.
 Decouples the 8-Agent algorithmic trading engine from the user interface.
 """
 
+from src.connectors.live_ticker import check_volatility, get_recent_alerts
+from src.connectors import indian_market, crypto_market
+from src.agents import risk_executor_agent
+from src.screener import screen_universe, screen_with_context  # noqa: F401
+from src.pipeline import run_pipeline
+from src import config
 import os
 import sys
 import asyncio
@@ -20,12 +26,6 @@ root_dir = Path(__file__).resolve().parent.parent
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
-from src import config
-from src.pipeline import run_pipeline
-from src.screener import screen_universe, screen_with_context
-from src.agents import risk_executor_agent
-from src.connectors import indian_market, crypto_market
-from src.connectors.live_ticker import check_volatility, get_recent_alerts
 
 app = FastAPI(
     title="Multi-Agent Trading Engine API",
@@ -43,6 +43,8 @@ app.add_middleware(
 )
 
 # ── WebSocket Connection Manager ──────────────────────────────────────────────
+
+
 class ConnectionManager:
     def __init__(self):
         self.active_connections: List[WebSocket] = []
@@ -61,6 +63,7 @@ class ConnectionManager:
                 await connection.send_json(message)
             except Exception:
                 pass
+
 
 manager = ConnectionManager()
 
@@ -265,6 +268,7 @@ assets_dir = frontend_dist / "assets"
 if assets_dir.exists():
     app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
+
 @app.get("/")
 def serve_frontend():
     index_file = frontend_dist / "index.html"
@@ -277,4 +281,3 @@ if __name__ == "__main__":
     import uvicorn
     port = int(os.getenv("PORT", 8000))
     uvicorn.run(app, host="0.0.0.0", port=port)
-

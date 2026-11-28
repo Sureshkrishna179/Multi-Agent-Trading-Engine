@@ -22,7 +22,6 @@ import numpy as np
 try:
     import ta
     import xgboost as xgb
-    from sklearn.model_selection import train_test_split
     ML_AVAILABLE = True
 except ImportError:
     ML_AVAILABLE = False
@@ -235,7 +234,7 @@ def analyze(df: pd.DataFrame, symbol: str, force_retrain: bool = False) -> dict:
             print("   ⚠️ Insufficient class variance for on-the-fly ML training.")
             return {"action": "HOLD", "confidence": 0.0, "error": "Insufficient training target variance"}
 
-        print(f"   🔧 No pre-trained model found. Training on-the-fly...")
+        print("   🔧 No pre-trained model found. Training on-the-fly...")
         X = df_train[available_features]
         y = df_train['target']
 

@@ -10,6 +10,10 @@ Runs:
   - Indian Market: Monday–Friday between 09:15 AM - 03:30 PM IST (Top 5 screened setups)
 """
 
+from src.agents import risk_executor_agent  # noqa: F401
+from src.pipeline import run_pipeline
+from src.screener import screen_universe
+from src import config
 import sys
 import time
 from pathlib import Path
@@ -18,12 +22,6 @@ from datetime import datetime, timezone, timedelta
 root_dir = Path(__file__).resolve().parent
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
-
-from src import config
-from src.screener import screen_universe
-from src.pipeline import run_pipeline
-from src.agents import risk_executor_agent
-from src.connectors.live_ticker import check_volatility
 
 
 def is_indian_market_open() -> bool:
@@ -38,9 +36,9 @@ def is_indian_market_open() -> bool:
 
 def run_cycle():
     ist_now = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
-    print(f"\n{'='*70}")
+    print(f"\n{'=' * 70}")
     print(f"⏰ [DAEMON CYCLE] {ist_now.strftime('%Y-%m-%d %I:%M:%S %p IST')}")
-    print(f"{'='*70}")
+    print(f"{'=' * 70}")
 
     # 1. ── Crypto Cycle (Always Runs 24/7 via Screener Funnel) ──
     print(f"\n🌐 Screening Crypto Universe ({len(config.CRYPTO_WATCHLIST)} pairs)...")
@@ -79,7 +77,7 @@ def run_cycle():
     else:
         print("\n🇮🇳 Indian Market is currently CLOSED (NSE hours: 9:15 AM - 3:30 PM IST, Mon-Fri). Skipping.")
 
-    print(f"\n💤 Sleeping for 15 minutes until next autonomous cycle...")
+    print("\n💤 Sleeping for 15 minutes until next autonomous cycle...")
 
 
 if __name__ == "__main__":

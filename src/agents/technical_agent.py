@@ -34,9 +34,7 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
     low = df["low"]
 
     # RSI (14-period)
-    df["rsi"] = ta.momentum.RSIIndicator(
-        close=close, window=config.RSI_PERIOD
-    ).rsi()
+    df["rsi"] = ta.momentum.RSIIndicator(close=close, window=config.RSI_PERIOD).rsi()
 
     # Simple Moving Averages
     df["sma_20"] = ta.trend.SMAIndicator(
@@ -197,11 +195,11 @@ def compute_technical_score(df: pd.DataFrame) -> float:
     rsi = curr.get("rsi")
     if pd.notna(rsi):
         if rsi < 30:
-            score += 0.2   # Oversold — potential bullish reversal
+            score += 0.2  # Oversold — potential bullish reversal
         elif rsi < 45:
             score += 0.1
         elif rsi > 70:
-            score -= 0.3   # Overbought — bearish pressure
+            score -= 0.3  # Overbought — bearish pressure
         elif rsi > 55:
             score += 0.15  # Healthy momentum
 
@@ -270,17 +268,37 @@ def analyze(df: pd.DataFrame, symbol: str = "") -> dict:
         "latest_price": config.round_price(latest["close"]),
         "adx": adx_val,
         "indicators": {
-            "rsi_14": round(float(latest["rsi"]), 2) if pd.notna(latest.get("rsi")) else None,
+            "rsi_14": round(float(latest["rsi"]), 2)
+            if pd.notna(latest.get("rsi"))
+            else None,
             "adx_14": adx_val,
-            "sma_20": config.round_price(latest["sma_20"]) if pd.notna(latest.get("sma_20")) else None,
-            "sma_50": config.round_price(latest["sma_50"]) if pd.notna(latest.get("sma_50")) else None,
-            "sma_200": config.round_price(latest["sma_200"]) if pd.notna(latest.get("sma_200")) else None,
-            "macd": config.round_price(latest["macd"]) if pd.notna(latest.get("macd")) else None,
-            "macd_signal": config.round_price(latest["macd_signal"]) if pd.notna(latest.get("macd_signal")) else None,
-            "macd_histogram": config.round_price(latest["macd_histogram"]) if pd.notna(latest.get("macd_histogram")) else None,
-            "atr_14": config.round_price(latest["atr"]) if pd.notna(latest.get("atr")) else None,
-            "bollinger_upper": config.round_price(latest["bb_upper"]) if pd.notna(latest.get("bb_upper")) else None,
-            "bollinger_lower": config.round_price(latest["bb_lower"]) if pd.notna(latest.get("bb_lower")) else None,
+            "sma_20": config.round_price(latest["sma_20"])
+            if pd.notna(latest.get("sma_20"))
+            else None,
+            "sma_50": config.round_price(latest["sma_50"])
+            if pd.notna(latest.get("sma_50"))
+            else None,
+            "sma_200": config.round_price(latest["sma_200"])
+            if pd.notna(latest.get("sma_200"))
+            else None,
+            "macd": config.round_price(latest["macd"])
+            if pd.notna(latest.get("macd"))
+            else None,
+            "macd_signal": config.round_price(latest["macd_signal"])
+            if pd.notna(latest.get("macd_signal"))
+            else None,
+            "macd_histogram": config.round_price(latest["macd_histogram"])
+            if pd.notna(latest.get("macd_histogram"))
+            else None,
+            "atr_14": config.round_price(latest["atr"])
+            if pd.notna(latest.get("atr"))
+            else None,
+            "bollinger_upper": config.round_price(latest["bb_upper"])
+            if pd.notna(latest.get("bb_upper"))
+            else None,
+            "bollinger_lower": config.round_price(latest["bb_lower"])
+            if pd.notna(latest.get("bb_lower"))
+            else None,
         },
         "trend": determine_trend(df),
         "breakout": detect_breakout(df),

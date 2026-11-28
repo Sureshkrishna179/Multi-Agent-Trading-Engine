@@ -54,32 +54,33 @@ class TwitterSource(BaseSentimentSource):
             print(f"Twitter Scraper Error: {e}")
 
         return {"items": tweets, "count": len(tweets)}
-        
+
     def analyze_sentiment(self, data: dict) -> float:
         tweets = data.get("items", [])
         if not tweets:
             # Return None so the aggregator knows this source had NO data,
             # rather than silently injecting a neutral 50.0 that skews the score.
             return None
-            
+
         # Basic lexical scoring similar to NewsRSS
         # A production bot would pass these through an LLM for precise intent.
         from src.agents.sentiment_sources.news_rss import POSITIVE_WORDS, NEGATIVE_WORDS
-        
+
         pos_score = 0
         neg_score = 0
-        
+
         for text in tweets:
             words = set(text.lower().split())
             if words.intersection(POSITIVE_WORDS):
                 pos_score += 1
             if words.intersection(NEGATIVE_WORDS):
                 neg_score += 1
-                
+
         total = pos_score + neg_score
         if total == 0:
             return 50.0
-            
+
         return (pos_score / total) * 100.0
+
 
 SentimentSourceRegistry.register(TwitterSource())

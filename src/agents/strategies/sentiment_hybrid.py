@@ -5,7 +5,6 @@ Sentiment & Hybrid Strategies (#102–#111)
 """
 
 import pandas as pd
-import numpy as np
 from src.agents.strategies import BaseStrategy, MarketRegime
 
 
@@ -31,7 +30,8 @@ class SentimentMomentum(BaseStrategy):
         if pd.notna(rsi) and sma_20 is not None and pd.notna(sma_20.iloc[-1]):
             if score > 70 and rsi > 50 and rsi < 70 and price > sma_20.iloc[-1]:
                 conf = min(0.85, score / 100 * 0.5 + 0.35)
-                return self._triggered("BUY", conf, f"Sentiment={score}/100 + RSI={rsi:.0f} + above SMA20 — high conviction bullish")
+                return self._triggered(
+                    "BUY", conf, f"Sentiment={score}/100 + RSI={rsi:.0f} + above SMA20 — high conviction bullish")
         return self._not_triggered()
 
 
@@ -53,7 +53,8 @@ class SentimentContrarianPanic(BaseStrategy):
         rsi = df["rsi"].iloc[-1]
 
         if pd.notna(rsi) and score < 15 and rsi < 30:
-            return self._triggered("BUY", 0.75, f"Extreme panic ({score}/100) + RSI={rsi:.0f} oversold — contrarian bottom fishing")
+            return self._triggered(
+                "BUY", 0.75, f"Extreme panic ({score}/100) + RSI={rsi:.0f} oversold — contrarian bottom fishing")
         return self._not_triggered()
 
 
@@ -73,9 +74,13 @@ class SentimentShockOverride(BaseStrategy):
         label = sentiment_data.get("sentiment_label", "NEUTRAL")
 
         if score < 10 or label == "EXTREME_PANIC":
-            return self._triggered("HOLD", 0.95, f"SHOCK OVERRIDE — Sentiment={score}/100 ({label}). Forcing HOLD. Markets in crisis mode.")
+            return self._triggered(
+                "HOLD",
+                0.95,
+                f"SHOCK OVERRIDE — Sentiment={score}/100 ({label}). Forcing HOLD. Markets in crisis mode.")
         if score > 90 or label == "EXTREME_GREED":
-            return self._triggered("HOLD", 0.9, f"GREED OVERRIDE — Sentiment={score}/100 ({label}). Forcing HOLD. Bubble risk.")
+            return self._triggered(
+                "HOLD", 0.9, f"GREED OVERRIDE — Sentiment={score}/100 ({label}). Forcing HOLD. Bubble risk.")
         return self._not_triggered()
 
 
@@ -100,7 +105,8 @@ class GapAndGo(BaseStrategy):
             sentiment_ok = sentiment_data.get("sentiment_score", 50) > 50
 
         if gap_pct > 2 and curr["close"] > curr["open"] and sentiment_ok:
-            return self._triggered("BUY", min(0.75, gap_pct * 0.15), f"Gap & Go — {gap_pct:.1f}% gap up with positive follow-through")
+            return self._triggered("BUY", min(0.75, gap_pct * 0.15),
+                                   f"Gap & Go — {gap_pct:.1f}% gap up with positive follow-through")
         return self._not_triggered()
 
 
@@ -122,9 +128,13 @@ class GapFillCounter(BaseStrategy):
         score = sentiment_data.get("sentiment_score", 50)
 
         if gap_pct > 2 and score < 40:
-            return self._triggered("SELL", 0.6, f"Gap up {gap_pct:.1f}% but sentiment bearish ({score}/100) — gap fill expected")
+            return self._triggered(
+                "SELL", 0.6, f"Gap up {
+                    gap_pct:.1f}% but sentiment bearish ({score}/100) — gap fill expected")
         if gap_pct < -2 and score > 60:
-            return self._triggered("BUY", 0.6, f"Gap down {gap_pct:.1f}% but sentiment bullish ({score}/100) — gap fill expected")
+            return self._triggered(
+                "BUY", 0.6, f"Gap down {
+                    gap_pct:.1f}% but sentiment bullish ({score}/100) — gap fill expected")
         return self._not_triggered()
 
 
@@ -149,7 +159,9 @@ class BreakoutPullbackRetest(BaseStrategy):
         near_level = abs(curr_price - resistance) / resistance < 0.015
 
         if broke_above and near_level and curr_price >= resistance:
-            return self._triggered("BUY", 0.73, f"Pullback retest of breakout level {resistance:.2f} — new support confirmed")
+            return self._triggered(
+                "BUY", 0.73, f"Pullback retest of breakout level {
+                    resistance:.2f} — new support confirmed")
         return self._not_triggered()
 
 
@@ -203,11 +215,17 @@ class NewsCatalystMomentum(BaseStrategy):
         price_change = (curr["close"] - curr["open"]) / curr["open"] * 100
 
         if score > 75 and vol_ratio > 2 and price_change > 1 and headlines > 3:
-            return self._triggered("BUY", min(0.82, score / 100 * 0.5 + vol_ratio * 0.1),
-                                   f"News catalyst — sentiment={score}/100, volume {vol_ratio:.1f}x, +{price_change:.1f}%")
+            return self._triggered(
+                "BUY",
+                min(0.82, score / 100 * 0.5 + vol_ratio * 0.1),
+                f"News catalyst — sentiment={score}/100, volume {vol_ratio:.1f}x, +{price_change:.1f}%",
+            )
         if score < 25 and vol_ratio > 2 and price_change < -1 and headlines > 3:
-            return self._triggered("SELL", min(0.82, (100 - score) / 100 * 0.5 + vol_ratio * 0.1),
-                                   f"Negative news catalyst — sentiment={score}/100, volume {vol_ratio:.1f}x, {price_change:.1f}%")
+            return self._triggered(
+                "SELL",
+                min(0.82, (100 - score) / 100 * 0.5 + vol_ratio * 0.1),
+                f"Negative news catalyst — sentiment={score}/100, volume {vol_ratio:.1f}x, {price_change:.1f}%",
+            )
         return self._not_triggered()
 
 
@@ -274,8 +292,11 @@ class MultiTimeframeConfluence(BaseStrategy):
             sentiment_bullish = True
 
         if bullish_count >= 4:
-            return self._triggered("BUY", min(0.9, bullish_count * 0.18),
-                                   f"Multi-timeframe confluence — {bullish_count}/5 factors bullish (RSI={rsi:.0f}, MACD+, above SMAs{'+ sentiment' if sentiment_bullish else ''})")
+            return self._triggered(
+                "BUY", min(
+                    0.9, bullish_count * 0.18), f"Multi-timeframe confluence — {bullish_count}/5 factors bullish (RSI={
+                    rsi:.0f}, MACD+, above SMAs{
+                    '+ sentiment' if sentiment_bullish else ''})")
 
         # All bearish
         bearish_count = 0

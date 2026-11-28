@@ -9,7 +9,6 @@ using the CCXT library, which provides a unified API across 100+ exchanges
 import threading
 import ccxt
 import pandas as pd
-from datetime import datetime, timedelta, timezone
 from src import config
 
 _EXCHANGE_CACHE: dict[str, ccxt.Exchange] = {}

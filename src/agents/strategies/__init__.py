@@ -13,11 +13,9 @@ Provides the foundation for all 111 trading strategies:
 
 from __future__ import annotations
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
-from typing import Optional
 import pandas as pd
-import numpy as np
 
 
 # ── Market Regime Classification ────────────────────────────────
@@ -207,7 +205,7 @@ class StrategyRegistry:
     def set_blacklist(cls, names: list[str]) -> None:
         """Set the list of currently unprofitable strategies to skip."""
         cls._blacklist = names
-        
+
     @classmethod
     def get_blacklist(cls) -> list[str]:
         return cls._blacklist

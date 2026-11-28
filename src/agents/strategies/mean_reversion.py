@@ -5,7 +5,6 @@ Mean Reversion Strategies (#97–#101)
 """
 
 import pandas as pd
-import numpy as np
 from src.agents.strategies import BaseStrategy, MarketRegime
 
 
@@ -26,9 +25,11 @@ class RSIMeanReversion(BaseStrategy):
             return self._not_triggered()
         # Only in ranging markets (checked by regime classifier), extreme RSI
         if rsi < 25:
-            return self._triggered("BUY", min(0.8, (25 - rsi) / 25), f"RSI={rsi:.1f} extreme oversold in range — reversion to 50 expected")
+            return self._triggered("BUY", min(0.8, (25 - rsi) / 25),
+                                   f"RSI={rsi:.1f} extreme oversold in range — reversion to 50 expected")
         if rsi > 75:
-            return self._triggered("SELL", min(0.8, (rsi - 75) / 25), f"RSI={rsi:.1f} extreme overbought in range — reversion to 50 expected")
+            return self._triggered("SELL", min(0.8, (rsi - 75) / 25),
+                                   f"RSI={rsi:.1f} extreme overbought in range — reversion to 50 expected")
         return self._not_triggered()
 
 
@@ -61,9 +62,15 @@ class BollingerMeanReversion(BaseStrategy):
         position = (price - bb_l) / bb_range
 
         if position < 0.05:  # Very close to lower band
-            return self._triggered("BUY", 0.7, f"Price at {position:.0%} of BB range — strong reversion to middle ({bb_m:.2f}) expected")
+            return self._triggered(
+                "BUY", 0.7, f"Price at {
+                    position:.0%} of BB range — strong reversion to middle ({
+                    bb_m:.2f}) expected")
         if position > 0.95:  # Very close to upper band
-            return self._triggered("SELL", 0.7, f"Price at {position:.0%} of BB range — reversion to middle ({bb_m:.2f}) expected")
+            return self._triggered(
+                "SELL", 0.7, f"Price at {
+                    position:.0%} of BB range — reversion to middle ({
+                    bb_m:.2f}) expected")
         return self._not_triggered()
 
 
@@ -87,9 +94,11 @@ class ZScoreReversion(BaseStrategy):
         z_score = (df["close"].iloc[-1] - mean) / std
 
         if z_score < -2:
-            return self._triggered("BUY", min(0.8, abs(z_score) * 0.3), f"Z-score={z_score:.2f} — statistically oversold, reversion likely")
+            return self._triggered("BUY", min(0.8, abs(z_score) * 0.3),
+                                   f"Z-score={z_score:.2f} — statistically oversold, reversion likely")
         if z_score > 2:
-            return self._triggered("SELL", min(0.8, z_score * 0.3), f"Z-score={z_score:.2f} — statistically overbought, reversion likely")
+            return self._triggered("SELL", min(0.8, z_score * 0.3),
+                                   f"Z-score={z_score:.2f} — statistically overbought, reversion likely")
         return self._not_triggered()
 
 
@@ -116,9 +125,11 @@ class VWAPMeanReversion(BaseStrategy):
         deviation_pct = (price - curr_vwap) / curr_vwap * 100
 
         if deviation_pct < -3:
-            return self._triggered("BUY", min(0.75, abs(deviation_pct) * 0.15), f"Price {deviation_pct:.1f}% below VWAP — reversion expected")
+            return self._triggered("BUY", min(0.75, abs(deviation_pct) * 0.15),
+                                   f"Price {deviation_pct:.1f}% below VWAP — reversion expected")
         if deviation_pct > 3:
-            return self._triggered("SELL", min(0.75, deviation_pct * 0.15), f"Price +{deviation_pct:.1f}% above VWAP — reversion expected")
+            return self._triggered("SELL", min(0.75, deviation_pct * 0.15),
+                                   f"Price +{deviation_pct:.1f}% above VWAP — reversion expected")
         return self._not_triggered()
 
 
@@ -143,7 +154,9 @@ class MAMeanReversion(BaseStrategy):
         deviation = (price - sma) / sma * 100
 
         if deviation < -3:
-            return self._triggered("BUY", min(0.7, abs(deviation) * 0.15), f"Price {deviation:.1f}% below SMA 20 — mean reversion buy")
+            return self._triggered("BUY", min(0.7, abs(deviation) * 0.15),
+                                   f"Price {deviation:.1f}% below SMA 20 — mean reversion buy")
         if deviation > 3:
-            return self._triggered("SELL", min(0.7, deviation * 0.15), f"Price +{deviation:.1f}% above SMA 20 — mean reversion sell")
+            return self._triggered("SELL", min(0.7, deviation * 0.15),
+                                   f"Price +{deviation:.1f}% above SMA 20 — mean reversion sell")
         return self._not_triggered()

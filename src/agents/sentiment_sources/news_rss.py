@@ -87,28 +87,29 @@ class NewsRSSSource(BaseSentimentSource):
                 pass
 
         return {"items": headlines, "count": len(headlines)}
-        
+
     def analyze_sentiment(self, data: dict) -> float:
         headlines = data.get("items", [])
         if not headlines:
             return 50.0
-            
+
         pos_score = 0
         neg_score = 0
-        
+
         for hl in headlines:
             words = set(hl.split())
             if words.intersection(POSITIVE_WORDS):
                 pos_score += 1
             if words.intersection(NEGATIVE_WORDS):
                 neg_score += 1
-                
+
         total = pos_score + neg_score
         if total == 0:
             return 50.0
-            
+
         # Convert to 0-100 scale
         ratio = pos_score / total
         return ratio * 100.0
+
 
 SentimentSourceRegistry.register(NewsRSSSource())

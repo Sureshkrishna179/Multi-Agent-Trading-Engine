@@ -200,9 +200,11 @@ class ADXTrendStrength(BaseStrategy):
         if curr_adx > 25:
             if pd.notna(curr_plus) and pd.notna(curr_minus):
                 if curr_plus > curr_minus:
-                    return self._triggered("BUY", min(0.8, curr_adx / 100), f"ADX={curr_adx:.0f} strong bullish trend (+DI > -DI)")
+                    return self._triggered("BUY", min(0.8, curr_adx /
+                                                      100), f"ADX={curr_adx:.0f} strong bullish trend (+DI > -DI)")
                 else:
-                    return self._triggered("SELL", min(0.8, curr_adx / 100), f"ADX={curr_adx:.0f} strong bearish trend (-DI > +DI)")
+                    return self._triggered("SELL", min(0.8, curr_adx / 100),
+                                           f"ADX={curr_adx:.0f} strong bearish trend (-DI > +DI)")
         return self._not_triggered()
 
 
@@ -238,10 +240,10 @@ class IchimokuCloud(BaseStrategy):
 
         # Bullish: price above cloud + Tenkan above Kijun
         if price > cloud_top and t > k:
-            return self._triggered("BUY", 0.8, f"Ichimoku bullish: price above cloud, Tenkan > Kijun")
+            return self._triggered("BUY", 0.8, "Ichimoku bullish: price above cloud, Tenkan > Kijun")
         # Bearish: price below cloud + Tenkan below Kijun
         if price < cloud_bottom and t < k:
-            return self._triggered("SELL", 0.8, f"Ichimoku bearish: price below cloud, Tenkan < Kijun")
+            return self._triggered("SELL", 0.8, "Ichimoku bearish: price below cloud, Tenkan < Kijun")
         return self._not_triggered()
 
 
@@ -284,9 +286,9 @@ class KeltnerChannelTrend(BaseStrategy):
         lower = kc.keltner_channel_lband().iloc[-1]
         price = df["close"].iloc[-1]
         if pd.notna(upper) and price > upper:
-            return self._triggered("BUY", 0.7, f"Price above Keltner upper — strong bullish trend")
+            return self._triggered("BUY", 0.7, "Price above Keltner upper — strong bullish trend")
         if pd.notna(lower) and price < lower:
-            return self._triggered("SELL", 0.7, f"Price below Keltner lower — strong bearish trend")
+            return self._triggered("SELL", 0.7, "Price below Keltner lower — strong bearish trend")
         return self._not_triggered()
 
 
@@ -372,9 +374,17 @@ class LinearRegressionChannel(BaseStrategy):
 
         if r_squared > 0.7:  # Strong linear trend
             if slope > 0:
-                return self._triggered("BUY", min(0.8, r_squared), f"Linear regression bullish (slope={slope:.2f}, R²={r_squared:.2f})")
+                return self._triggered(
+                    "BUY", min(
+                        0.8, r_squared), f"Linear regression bullish (slope={
+                        slope:.2f}, R²={
+                        r_squared:.2f})")
             else:
-                return self._triggered("SELL", min(0.8, r_squared), f"Linear regression bearish (slope={slope:.2f}, R²={r_squared:.2f})")
+                return self._triggered(
+                    "SELL", min(
+                        0.8, r_squared), f"Linear regression bearish (slope={
+                        slope:.2f}, R²={
+                        r_squared:.2f})")
         return self._not_triggered()
 
 

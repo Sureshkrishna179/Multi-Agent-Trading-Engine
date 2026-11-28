@@ -8,12 +8,13 @@ Prevents buying overvalued garbage, and encourages buying undervalued assets.
 import yfinance as yf
 from src import config
 
+
 def analyze(symbol: str, market_type: str = "indian") -> dict:
     """
     Fetches fundamental data and scores valuation from -1.0 (overvalued) to 1.0 (undervalued).
     """
     print(f"\n📊 Agent 5: Analyzing Fundamentals for {symbol}...")
-    
+
     # Crypto tickers have no P/E, Debt-to-Equity, or revenue metrics.
     # Return explicit abstention so the Consensus Engine can zero-out this vote
     # instead of letting a phantom 0.0 score anchor crypto signals toward HOLD.
@@ -25,19 +26,19 @@ def analyze(symbol: str, market_type: str = "indian") -> dict:
             "recommendation": "ABSTAIN",   # <-- Consensus Engine detects this and skips
             "metrics": {}
         }
-        
+
     try:
         ticker = yf.Ticker(symbol)
         info = ticker.info
-        
+
         pe_ratio = info.get("trailingPE") or info.get("forwardPE")
         revenue_growth = info.get("revenueGrowth")
         debt_to_equity = info.get("debtToEquity")
         eps = info.get("trailingEps")
-        
+
         score = 0.0
         reasons = []
-        
+
         # Evaluate P/E
         if pe_ratio:
             if pe_ratio < 15:
@@ -49,7 +50,7 @@ def analyze(symbol: str, market_type: str = "indian") -> dict:
         else:
             reasons.append("P/E missing (loss making?)")
             score -= 0.2
-            
+
         # Evaluate Revenue Growth
         if revenue_growth:
             if revenue_growth > 0.20:
@@ -58,7 +59,7 @@ def analyze(symbol: str, market_type: str = "indian") -> dict:
             elif revenue_growth < 0:
                 score -= 0.4
                 reasons.append(f"Shrinking revenue ({revenue_growth:.1%})")
-                
+
         # Evaluate Debt
         if debt_to_equity:
             # yfinance reports debt/equity as a percentage sometimes (e.g. 150 = 1.5)
@@ -66,10 +67,10 @@ def analyze(symbol: str, market_type: str = "indian") -> dict:
             if de_ratio > config.FUNDAMENTAL_DEBT_EQUITY_MAX:
                 score -= 0.3
                 reasons.append(f"High Debt/Equity ({de_ratio:.1f})")
-                
+
         # Bound score between -1 and +1
         score = max(-1.0, min(1.0, score))
-        
+
         label = "FAIRLY_VALUED"
         recommendation = "HOLD"
         if score > 0.4:

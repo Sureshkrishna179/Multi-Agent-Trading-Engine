@@ -29,7 +29,8 @@ class BollingerSqueeze(BaseStrategy):
         curr_width = bb_w.iloc[-1]
         min_width = bb_w.iloc[-20:].min()
         if curr_width <= min_width * 1.05:
-            return self._triggered("HOLD", 0.6, f"BB Squeeze — width at 20-bar minimum ({curr_width:.4f}). Breakout imminent.")
+            return self._triggered(
+                "HOLD", 0.6, f"BB Squeeze — width at 20-bar minimum ({curr_width:.4f}). Breakout imminent.")
         return self._not_triggered()
 
 
@@ -48,9 +49,9 @@ class BollingerBounce(BaseStrategy):
         curr = df.iloc[-1]
         price = curr["close"]
         if pd.notna(curr["bb_lower"]) and price <= curr["bb_lower"]:
-            return self._triggered("BUY", 0.65, f"Price touched lower Bollinger Band — mean reversion buy")
+            return self._triggered("BUY", 0.65, "Price touched lower Bollinger Band — mean reversion buy")
         if pd.notna(curr["bb_upper"]) and price >= curr["bb_upper"]:
-            return self._triggered("SELL", 0.65, f"Price touched upper Bollinger Band — mean reversion sell")
+            return self._triggered("SELL", 0.65, "Price touched upper Bollinger Band — mean reversion sell")
         return self._not_triggered()
 
 
@@ -125,9 +126,13 @@ class ATRTrailingStop(BaseStrategy):
         recent_low = df["low"].iloc[-10:].min()
         price = curr["close"]
         if recent_high - price > 2 * atr:
-            return self._triggered("SELL", 0.6, f"Price dropped {recent_high - price:.2f} from high > 2x ATR — trailing stop exit")
+            return self._triggered(
+                "SELL", 0.6, f"Price dropped {
+                    recent_high - price:.2f} from high > 2x ATR — trailing stop exit")
         if price - recent_low > 2 * atr:
-            return self._triggered("BUY", 0.6, f"Price rallied {price - recent_low:.2f} from low > 2x ATR — trailing stop entry")
+            return self._triggered(
+                "BUY", 0.6, f"Price rallied {
+                    price - recent_low:.2f} from low > 2x ATR — trailing stop entry")
         return self._not_triggered()
 
 
@@ -175,7 +180,8 @@ class VolatilityExpansion(BaseStrategy):
             if ratio > 1.5:
                 price_dir = df["close"].iloc[-1] - df["close"].iloc[-2]
                 signal = "BUY" if price_dir > 0 else "SELL"
-                return self._triggered(signal, min(0.75, ratio * 0.3), f"ATR spike {ratio:.1f}x average — volatility expansion")
+                return self._triggered(signal, min(0.75, ratio *
+                                                   0.3), f"ATR spike {ratio:.1f}x average — volatility expansion")
         return self._not_triggered()
 
 
@@ -224,7 +230,7 @@ class HistoricalVolBreakout(BaseStrategy):
             if prev_10 < prev_20 and curr_10 > curr_20:
                 price_dir = df["close"].iloc[-1] - df["close"].iloc[-3]
                 signal = "BUY" if price_dir > 0 else "SELL"
-                return self._triggered(signal, 0.65, f"HV breakout — 10d vol expanded above 20d vol")
+                return self._triggered(signal, 0.65, "HV breakout — 10d vol expanded above 20d vol")
         return self._not_triggered()
 
 
@@ -247,7 +253,9 @@ class StdDevChannel(BaseStrategy):
         if std > 0:
             z_score = (price - mean) / std
             if z_score > 2:
-                return self._triggered("SELL", min(0.75, z_score * 0.3), f"Price {z_score:.1f} std devs above mean — overextended")
+                return self._triggered("SELL", min(0.75, z_score *
+                                                   0.3), f"Price {z_score:.1f} std devs above mean — overextended")
             if z_score < -2:
-                return self._triggered("BUY", min(0.75, abs(z_score) * 0.3), f"Price {z_score:.1f} std devs below mean — overextended")
+                return self._triggered("BUY", min(0.75, abs(z_score) *
+                                                  0.3), f"Price {z_score:.1f} std devs below mean — overextended")
         return self._not_triggered()

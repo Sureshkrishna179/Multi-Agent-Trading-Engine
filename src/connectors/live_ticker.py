@@ -50,12 +50,12 @@ def check_volatility(symbol: str, current_price: float, market_type: str) -> Opt
     """
     Compare current price to the last recorded snapshot.
     If price has moved more than VOLATILITY_THRESHOLD, return an alert.
-    
+
     Args:
         symbol: The ticker symbol (e.g., "BTC/USDT" or "RELIANCE.NS")
         current_price: The current live price
         market_type: "indian" or "crypto"
-    
+
     Returns:
         Alert dict if volatility spike detected, None otherwise.
     """
@@ -91,7 +91,7 @@ def check_volatility(symbol: str, current_price: float, market_type: str) -> Opt
                         "message": (
                             f"🚨 {symbol}: {pct_change:+.2%} move detected ({direction})! "
                             f"{currency}{config.round_price(prev_price)} → "
-                            f"{currency}{config.round_price(current_price)} in {time_elapsed/60:.0f} min"
+                            f"{currency}{config.round_price(current_price)} in {time_elapsed / 60:.0f} min"
                         ),
                     }
 
@@ -118,7 +118,7 @@ def get_recent_alerts(max_age_hours: int = 6) -> List[dict]:
     """
     state = _load_alerts()
     cutoff = time.time() - (max_age_hours * 3600)
-    
+
     recent = [a for a in state.get("alerts", []) if a.get("timestamp", 0) > cutoff]
     return recent
 
