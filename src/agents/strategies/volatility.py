@@ -5,13 +5,15 @@ Volatility Strategies (#62–#71)
 """
 
 from typing import cast
-import pandas as pd
+
 import numpy as np
+import pandas as pd
 import ta.volatility
+
 from src.agents.strategies import BaseStrategy, MarketRegime
 
-
 # ── #62: Bollinger Band Squeeze ────────────────────────────────
+
 
 class BollingerSqueeze(BaseStrategy):
     name = "Bollinger Band Squeeze"

@@ -233,9 +233,9 @@ export default function ZoneA_Chart({
           <div className="flex items-center space-x-3 text-cyan-200">
             <Crosshair className="w-4 h-4 text-cyan-400 animate-spin" />
             <span>
-              AUDITING POSITION: <strong>{selectedTrade.symbol}</strong> ({selectedTrade.side}) · 
-              Entry: <strong className="text-white">{currency}{selectedTrade.entry > 0 ? formatPrice(selectedTrade.entry) : "N/A"}</strong> · 
-              SL: <strong className="text-rose-400">{selectedTrade.sl > 0 ? `${currency}${formatPrice(selectedTrade.sl)}` : "None"}</strong> · 
+              AUDITING POSITION: <strong>{selectedTrade.symbol}</strong> ({selectedTrade.side}) ·
+              Entry: <strong className="text-white">{currency}{selectedTrade.entry > 0 ? formatPrice(selectedTrade.entry) : "N/A"}</strong> ·
+              SL: <strong className="text-rose-400">{selectedTrade.sl > 0 ? `${currency}${formatPrice(selectedTrade.sl)}` : "None"}</strong> ·
               TP: <strong className="text-emerald-400">{selectedTrade.tp > 0 ? `${currency}${formatPrice(selectedTrade.tp)}` : "None"}</strong>
             </span>
           </div>

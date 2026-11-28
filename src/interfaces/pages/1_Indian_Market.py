@@ -6,21 +6,22 @@ if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
 import streamlit as st
+
 from src import config
-from src.pipeline import run_pipeline
 from src.agents import risk_executor_agent
 from src.connectors.live_ticker import check_volatility, get_recent_alerts
 from src.interfaces.terminal_ui import (
     inject_css,
-    render_terminal_header,
-    render_portfolio_hero,
-    render_signal_banner,
     render_agent_panel,
     render_debate,
+    render_portfolio_hero,
     render_risk_box,
-    render_vol_alert,
+    render_signal_banner,
     render_stock_divider,
+    render_terminal_header,
+    render_vol_alert,
 )
+from src.pipeline import run_pipeline
 
 st.set_page_config(page_title="Indian Market Terminal", page_icon="🇮🇳", layout="wide")
 inject_css()

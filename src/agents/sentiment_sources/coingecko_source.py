@@ -5,6 +5,7 @@ Fetches crypto community metrics and developer activity.
 """
 
 from pycoingecko import CoinGeckoAPI
+
 from src.agents.sentiment_sources import BaseSentimentSource, SentimentSourceRegistry
 
 

@@ -6,14 +6,16 @@ Measures speed and strength of price moves for timing entries.
 """
 
 from typing import cast
+
 import pandas as pd
 import ta.momentum
 import ta.trend
 import ta.volume
+
 from src.agents.strategies import BaseStrategy, MarketRegime
 
-
 # ── #47: RSI Overbought/Oversold ───────────────────────────────
+
 
 class RSIOverboughtOversold(BaseStrategy):
     name = "RSI Overbought/Oversold"

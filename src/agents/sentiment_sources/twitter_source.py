@@ -64,7 +64,7 @@ class TwitterSource(BaseSentimentSource):
 
         # Basic lexical scoring similar to NewsRSS
         # A production bot would pass these through an LLM for precise intent.
-        from src.agents.sentiment_sources.news_rss import POSITIVE_WORDS, NEGATIVE_WORDS
+        from src.agents.sentiment_sources.news_rss import NEGATIVE_WORDS, POSITIVE_WORDS
 
         pos_score = 0
         neg_score = 0

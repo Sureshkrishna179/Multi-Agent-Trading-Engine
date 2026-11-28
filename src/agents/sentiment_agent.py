@@ -6,18 +6,16 @@ Combines scores using weighted averages defined in config.
 """
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Dict, Any
-from src.agents.sentiment_sources import SentimentSourceRegistry
-from src import config
+from typing import Any
 
-# Import all sources to trigger registration
-import src.agents.sentiment_sources.news_rss
-import src.agents.sentiment_sources.reddit_source
-import src.agents.sentiment_sources.twitter_source
 import src.agents.sentiment_sources.coingecko_source  # noqa: F401
 
+# Import all sources to trigger registration
+from src import config
+from src.agents.sentiment_sources import SentimentSourceRegistry
 
-def analyze(symbol: str, market_type: str = "indian") -> Dict[str, Any]:
+
+def analyze(symbol: str, market_type: str = "indian") -> dict[str, Any]:
     """
     Main entry point for Agent 2.
     Queries all registered sources concurrently and computes a weighted final score.

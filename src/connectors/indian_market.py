@@ -8,9 +8,10 @@ For live execution, broker-specific connectors (Angel One SmartAPI,
 Dhan HQ) can be plugged in by extending this module.
 """
 
-import yfinance as yf
+from datetime import UTC, datetime, timedelta
+
 import pandas as pd
-from datetime import datetime, timedelta
+import yfinance as yf
 
 
 def fetch_ohlcv(
@@ -77,9 +78,8 @@ def get_market_status() -> str:
     Returns:
         "OPEN" or "CLOSED"
     """
-    from datetime import timezone
 
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
     # IST = UTC + 5:30
     ist_offset = timedelta(hours=5, minutes=30)
     now_ist = now_utc + ist_offset

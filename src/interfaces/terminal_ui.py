@@ -7,7 +7,6 @@ Inspired by the dark-terminal aesthetic of viral trading bots on X/Twitter.
 
 import streamlit as st
 
-
 # ── Global Terminal CSS ──────────────────────────────────────────────────────
 
 TERMINAL_CSS = (

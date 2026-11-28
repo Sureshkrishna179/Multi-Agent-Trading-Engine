@@ -15,26 +15,32 @@ Uses category weights for confluence scoring:
   volume=2.0x, chart_pattern=1.5x, mean_reversion=1.2x, sentiment=1.5x
 """
 
+import importlib
 from typing import cast
+
 import pandas as pd
 import ta.trend
+
 from src import config
 from src.agents.strategies import (
+    MarketRegime,
     StrategyRegistry,
     StrategySignal,
-    MarketRegime,
     classify_market_regime,
 )
 
-# Import all strategy modules to trigger auto-registration
-from src.agents.strategies import candlestick_patterns  # noqa: F401 — 31 strategies
-from src.agents.strategies import trend_following  # noqa: F401 — 15 strategies
-from src.agents.strategies import momentum  # noqa: F401 — 15 strategies
-from src.agents.strategies import volatility  # noqa: F401 — 10 strategies
-from src.agents.strategies import volume_based  # noqa: F401 — 10 strategies
-from src.agents.strategies import chart_patterns  # noqa: F401 — 15 strategies
-from src.agents.strategies import mean_reversion  # noqa: F401 — 5 strategies
-from src.agents.strategies import sentiment_hybrid  # noqa: F401 — 10 strategies
+# Import all strategy modules to trigger auto-registration (111 strategies)
+for _strategy_module in (
+    "candlestick_patterns",  # 31 strategies
+    "trend_following",       # 15 strategies
+    "momentum",              # 15 strategies
+    "volatility",            # 10 strategies
+    "volume_based",          # 10 strategies
+    "chart_patterns",        # 15 strategies
+    "mean_reversion",        # 5 strategies
+    "sentiment_hybrid",      # 10 strategies
+):
+    importlib.import_module(f"src.agents.strategies.{_strategy_module}")
 
 
 def _compute_extended_indicators(df: pd.DataFrame) -> pd.DataFrame:

@@ -5,15 +5,15 @@ Production REST & WebSocket API powering the custom React / HTML5 Dark Terminal.
 Decouples the 8-Agent algorithmic trading engine from the user interface.
 """
 
+import asyncio
 import os
 import sys
-import asyncio
 from pathlib import Path
-from typing import Optional, List
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query, HTTPException
+
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 root_dir = Path(__file__).resolve().parent.parent
@@ -21,11 +21,11 @@ if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
 from src import config
+from src.agents import risk_executor_agent
+from src.connectors import crypto_market, indian_market
+from src.connectors.live_ticker import check_volatility, get_recent_alerts
 from src.pipeline import run_pipeline
 from src.screener import screen_with_context
-from src.agents import risk_executor_agent
-from src.connectors import indian_market, crypto_market
-from src.connectors.live_ticker import check_volatility, get_recent_alerts
 
 app = FastAPI(
     title="Multi-Agent Trading Engine API",
@@ -46,7 +46,7 @@ app.add_middleware(
 # ── WebSocket Connection Manager ──────────────────────────────────────────────
 class ConnectionManager:
     def __init__(self):
-        self.active_connections: List[WebSocket] = []
+        self.active_connections: list[WebSocket] = []
 
     async def connect(self, websocket: WebSocket):
         await websocket.accept()
@@ -98,7 +98,7 @@ def get_portfolio(market: str = Query("indian")):
 
 
 @app.get("/api/trades")
-def get_trades(market: Optional[str] = Query(None)):
+def get_trades(market: str | None = Query(None)):
     """Returns persisted executed and vetoed paper trades with date & IST execution time."""
     clean_market = market.lower() if market in ("indian", "crypto") else None
     return {"trades": risk_executor_agent.get_trade_history(clean_market)}

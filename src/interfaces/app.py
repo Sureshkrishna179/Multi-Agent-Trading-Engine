@@ -6,9 +6,9 @@ if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
 import streamlit as st
+
 from src.interfaces.terminal_ui import inject_css
 from src.morning_scanner import load_morning_report
-
 
 st.set_page_config(
     page_title="Multi-Agent Trading Terminal",

@@ -6,13 +6,15 @@ Temporarily blacklists any strategy with a win rate below 50% in the current mar
 Caches results to disk so your local PC stays fast and cool!
 """
 
-import os
 import json
-import time
+import os
 import threading
+import time
+
 import pandas as pd
-from src.agents.strategies import StrategyRegistry
+
 from src.agents import technical_agent
+from src.agents.strategies import StrategyRegistry
 
 CACHE_DIR = ".cache"
 CACHE_TTL = 24 * 3600  # 24 hours — backtests run once a day, not every scan

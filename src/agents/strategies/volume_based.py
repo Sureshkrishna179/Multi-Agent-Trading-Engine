@@ -5,12 +5,14 @@ Volume-Based Strategies (#72–#81)
 """
 
 from typing import cast
+
 import pandas as pd
 import ta.volume
+
 from src.agents.strategies import BaseStrategy, MarketRegime
 
-
 # ── #72: Volume Spike Breakout ─────────────────────────────────
+
 
 class VolumeSpikeBreakout(BaseStrategy):
     name = "Volume Spike Breakout"

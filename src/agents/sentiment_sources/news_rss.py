@@ -23,8 +23,8 @@ try:
 except ImportError:
     BeautifulSoup = None
 
-from src.agents.sentiment_sources import BaseSentimentSource, SentimentSourceRegistry
 from src import config
+from src.agents.sentiment_sources import BaseSentimentSource, SentimentSourceRegistry
 
 POSITIVE_WORDS = {
     "surge",

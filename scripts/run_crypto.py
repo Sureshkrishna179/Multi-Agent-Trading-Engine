@@ -11,8 +11,8 @@ Usage:
     python scripts/run_crypto.py --all        # Scan all 50 pairs
 """
 
-import sys
 import argparse
+import sys
 from pathlib import Path
 
 root_dir = Path(__file__).resolve().parent.parent
@@ -20,9 +20,8 @@ if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
 from src import config
-from src.screener import screen_universe
 from src.pipeline import run_pipeline
-
+from src.screener import screen_universe
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Crypto Market Trading Bot")

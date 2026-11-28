@@ -18,19 +18,19 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from src import config
-from src.connectors import indian_market, crypto_market
 from src.agents import (
-    technical_agent,
+    debate_agent,
+    fundamental_agent,
+    ml_agent,
+    risk_executor_agent,
     sentiment_agent,
     strategy_agent,
-    risk_executor_agent,
-    fundamental_agent,
-    debate_agent,
-    ml_agent,
     strategy_optimizer,
+    technical_agent,
 )
 from src.agents.agent_charter import compute_consensus
-from src.agents.ml_monitor import log_prediction, get_model_health
+from src.agents.ml_monitor import get_model_health, log_prediction
+from src.connectors import crypto_market, indian_market
 
 
 def run_pipeline(

@@ -9,8 +9,8 @@ try:
 except ImportError:
     praw = None
 
-from src.agents.sentiment_sources import BaseSentimentSource, SentimentSourceRegistry
 from src import config
+from src.agents.sentiment_sources import BaseSentimentSource, SentimentSourceRegistry
 
 
 class RedditSource(BaseSentimentSource):

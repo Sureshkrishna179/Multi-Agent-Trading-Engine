@@ -12,22 +12,22 @@ Runs:
 
 import sys
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from datetime import datetime, timezone, timedelta
 
 root_dir = Path(__file__).resolve().parent
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
 from src import config
-from src.screener import screen_universe
-from src.pipeline import run_pipeline
 from src.agents import risk_executor_agent  # noqa: F401
+from src.pipeline import run_pipeline
+from src.screener import screen_universe
 
 
 def is_indian_market_open() -> bool:
     """Checks if current time is within NSE trading hours (9:15 AM - 3:30 PM IST, Mon-Fri)."""
-    ist = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
+    ist = datetime.now(UTC) + timedelta(hours=5, minutes=30)
     if ist.weekday() >= 5:  # Saturday or Sunday
         return False
     start_time = ist.replace(hour=9, minute=15, second=0, microsecond=0)
@@ -36,7 +36,7 @@ def is_indian_market_open() -> bool:
 
 
 def run_cycle():
-    ist_now = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
+    ist_now = datetime.now(UTC) + timedelta(hours=5, minutes=30)
     print(f"\n{'=' * 70}")
     print(f"⏰ [DAEMON CYCLE] {ist_now.strftime('%Y-%m-%d %I:%M:%S %p IST')}")
     print(f"{'=' * 70}")

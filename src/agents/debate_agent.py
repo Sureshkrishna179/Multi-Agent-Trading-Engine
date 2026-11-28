@@ -6,10 +6,11 @@ A Judge then weighs the arguments to finalize the trade decision.
 Uses Google Gemini API with multi-model fallback and direct REST backup.
 """
 
-import re
 import json
-import urllib.request
+import re
 import urllib.error
+import urllib.request
+
 from src import config
 
 try:
@@ -170,11 +171,11 @@ def debate(symbol: str, tech_data: dict, sent_data: dict, strat_data: dict, fund
         raw_text, model_used = _call_gemini(prompt, config.GEMINI_API_KEY)
         clean_text = _strip_md(raw_text)
 
-        bull_m = re.search(r"BULL\s+CASE:\s*(.*?)(?=BEAR\s+CASE:|$)", clean_text, re.S | re.I)
-        bear_m = re.search(r"BEAR\s+CASE:\s*(.*?)(?=JUDGE:|$)", clean_text, re.S | re.I)
-        judge_m = re.search(r"JUDGE:\s*(.*?)(?=FINAL[\s_]*ACTION:|$)", clean_text, re.S | re.I)
-        action_m = re.search(r"FINAL[\s_]*ACTION:\s*(BUY|SELL|HOLD)", clean_text, re.I)
-        conf_m = re.search(r"FINAL[\s_]*CONFIDENCE:\s*([0-9]+(?:\.[0-9]+)?)", clean_text, re.I)
+        bull_m = re.search(r"BULL\s+CASE:\s*(.*?)(?=BEAR\s+CASE:|$)", clean_text, re.DOTALL | re.IGNORECASE)
+        bear_m = re.search(r"BEAR\s+CASE:\s*(.*?)(?=JUDGE:|$)", clean_text, re.DOTALL | re.IGNORECASE)
+        judge_m = re.search(r"JUDGE:\s*(.*?)(?=FINAL[\s_]*ACTION:|$)", clean_text, re.DOTALL | re.IGNORECASE)
+        action_m = re.search(r"FINAL[\s_]*ACTION:\s*(BUY|SELL|HOLD)", clean_text, re.IGNORECASE)
+        conf_m = re.search(r"FINAL[\s_]*CONFIDENCE:\s*([0-9]+(?:\.[0-9]+)?)", clean_text, re.IGNORECASE)
 
         bull = bull_m.group(1).strip() if bull_m else "N/A"
         bear = bear_m.group(1).strip() if bear_m else "N/A"

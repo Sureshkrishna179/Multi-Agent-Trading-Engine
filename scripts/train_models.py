@@ -16,15 +16,15 @@ Output:
     .models/training_report.json     — Accuracy & metrics report
 """
 
-import sys
-import os
-import json
 import argparse
+import json
+import os
+import sys
+from datetime import UTC, datetime
 from pathlib import Path
-from datetime import datetime, timezone
 
-import pandas as pd
 import numpy as np
+import pandas as pd
 
 root_dir = Path(__file__).resolve().parent.parent
 if str(root_dir) not in sys.path:
@@ -33,13 +33,13 @@ if str(root_dir) not in sys.path:
 from src import config
 
 try:
+    import joblib
     import ta.momentum
     import ta.trend
     import ta.volatility
     import xgboost as xgb
-    import joblib
-    from sklearn.model_selection import train_test_split
     from sklearn.metrics import accuracy_score
+    from sklearn.model_selection import train_test_split
 except ImportError as e:
     print(f"❌ Missing required library: {e}")
     print("   Install: pip install xgboost scikit-learn joblib ta")
@@ -308,7 +308,7 @@ def main():
     avg_accuracy = float(np.mean([r["accuracy"] for r in trained])) if trained else 0.0
 
     final_report = {
-        "trained_at": datetime.now(timezone.utc).isoformat(),
+        "trained_at": datetime.now(UTC).isoformat(),
         "total_tickers": len(all_reports),
         "successfully_trained": len(trained),
         "average_accuracy": round(avg_accuracy, 1),

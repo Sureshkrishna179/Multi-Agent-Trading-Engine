@@ -7,9 +7,12 @@ using the CCXT library, which provides a unified API across 100+ exchanges
 """
 
 import threading
+import time
 from typing import Any
+
 import ccxt
 import pandas as pd
+
 from src import config
 
 _EXCHANGE_CACHE: dict[str, ccxt.Exchange] = {}
@@ -59,7 +62,6 @@ def _get_exchange(exchange_name: str = "kucoin") -> ccxt.Exchange:
 
 
 def _candidate_exchanges(primary: str) -> list[str]:
-    import time
     now = time.time()
     ordered = [primary.lower()] + [ex for ex in FALLBACK_EXCHANGES if ex != primary.lower()]
     # Skip exchanges that had connection-level failures in the last 5 minutes
@@ -68,7 +70,6 @@ def _candidate_exchanges(primary: str) -> list[str]:
 
 
 def _mark_exchange_failure(ex_name: str, err: Exception):
-    import time
     if isinstance(err, (ccxt.NetworkError, ccxt.ExchangeNotAvailable, ccxt.RequestTimeout)):
         _EXCHANGE_FAILURES[ex_name] = time.time()
 

@@ -12,11 +12,11 @@ This is a stepping stone toward full WebSocket streaming (Phase 2).
 Cost: $0 — Uses free CCXT and yfinance endpoints.
 """
 
-import time
 import json
 import os
 import threading
-from typing import Dict, List, Optional
+import time
+
 from src import config
 
 _ALERTS_LOCK = threading.Lock()
@@ -48,7 +48,7 @@ def _save_alerts(state: dict):
 
 def check_volatility(
     symbol: str, current_price: float, market_type: str
-) -> Optional[dict]:
+) -> dict | None:
     """
     Compare current price to the last recorded snapshot.
     If price has moved more than VOLATILITY_THRESHOLD, return an alert.
@@ -113,7 +113,7 @@ def check_volatility(
         return alert
 
 
-def get_recent_alerts(max_age_hours: int = 6) -> List[dict]:
+def get_recent_alerts(max_age_hours: int = 6) -> list[dict]:
     """
     Return recent volatility alerts within the specified time window.
     Used by the dashboard to display active alerts.
@@ -125,7 +125,7 @@ def get_recent_alerts(max_age_hours: int = 6) -> List[dict]:
     return recent
 
 
-def get_all_snapshots() -> Dict[str, dict]:
+def get_all_snapshots() -> dict[str, dict]:
     """Return all current price snapshots. Used for dashboard display."""
     state = _load_alerts()
     return state.get("snapshots", {})

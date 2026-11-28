@@ -15,10 +15,11 @@ Hard Veto Rules:
   - Halts all trading if daily drawdown exceeds 6%.
 """
 
-import os
 import json
+import os
 import threading
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
+
 from src import config
 
 LEDGER_FILE = os.path.join(".cache", "paper_trades.json")
@@ -213,7 +214,7 @@ def _build_trade_record(
     sl: float,
     tp: float,
     rr_ratio: float | None,
-    position_size: float | int,
+    position_size: float,
     risk_amount: float,
     risk_percent: float,
     approved: bool,

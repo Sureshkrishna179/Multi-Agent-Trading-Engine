@@ -6,6 +6,7 @@ Prevents buying overvalued garbage, and encourages buying undervalued assets.
 """
 
 import yfinance as yf
+
 from src import config
 
 

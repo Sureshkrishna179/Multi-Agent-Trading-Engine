@@ -5,10 +5,11 @@ Mean Reversion Strategies (#97–#101)
 """
 
 import pandas as pd
+
 from src.agents.strategies import BaseStrategy, MarketRegime
 
-
 # ── #97: RSI Mean Reversion ───────────────────────────────────
+
 
 class RSIMeanReversion(BaseStrategy):
     name = "RSI Mean Reversion"

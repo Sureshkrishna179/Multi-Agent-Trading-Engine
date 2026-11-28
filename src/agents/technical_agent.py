@@ -10,11 +10,13 @@ a normalized Technical Confidence Score (-1.0 to +1.0).
 """
 
 from typing import cast
-import pandas as pd
+
 import numpy as np
+import pandas as pd
 import ta.momentum
 import ta.trend
 import ta.volatility
+
 from src import config
 
 

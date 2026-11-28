@@ -8,8 +8,10 @@ All column references use lowercase (open, high, low, close, volume)
 to match the output of the market connectors.
 """
 
-from typing import Dict, Any, Tuple
+from typing import Any
+
 import pandas as pd
+
 from src.agents.strategies import BaseStrategy, MarketRegime, StrategySignal
 
 
@@ -47,7 +49,7 @@ class FairValueGapStrategy(BaseStrategy):
 
     def generate_signals(
         self, df: pd.DataFrame, current_price: float
-    ) -> Tuple[int, Dict[str, Any]]:
+    ) -> tuple[int, dict[str, Any]]:
         if len(df) < 4:
             return 0, {}
 
@@ -101,7 +103,7 @@ class OrderBlockStrategy(BaseStrategy):
 
     def generate_signals(
         self, df: pd.DataFrame, current_price: float
-    ) -> Tuple[int, Dict[str, Any]]:
+    ) -> tuple[int, dict[str, Any]]:
         if len(df) < 10:
             return 0, {}
 
@@ -177,7 +179,7 @@ class LiquiditySweepStrategy(BaseStrategy):
 
     def generate_signals(
         self, df: pd.DataFrame, current_price: float
-    ) -> Tuple[int, Dict[str, Any]]:
+    ) -> tuple[int, dict[str, Any]]:
         if len(df) < 20:
             return 0, {}
 

@@ -5,11 +5,13 @@ Sentiment & Hybrid Strategies (#102–#111)
 """
 
 from typing import cast
+
 import pandas as pd
+
 from src.agents.strategies import BaseStrategy, MarketRegime
 
-
 # ── #102: Sentiment Momentum ─────────────────────────────────
+
 
 class SentimentMomentum(BaseStrategy):
     name = "Sentiment Momentum"

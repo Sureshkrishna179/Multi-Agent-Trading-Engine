@@ -4,8 +4,8 @@ Sentiment Source Base Class & Registry
 Modular system for registering different sentiment data sources.
 """
 
-from typing import Dict, Any, List
 from abc import ABC, abstractmethod
+from typing import Any
 
 
 class BaseSentimentSource(ABC):
@@ -17,22 +17,20 @@ class BaseSentimentSource(ABC):
     category: str = "unknown"  # e.g., "news", "reddit", "twitter"
 
     @abstractmethod
-    def fetch_data(self, symbol: str, market_type: str = "indian") -> Dict[str, Any]:
+    def fetch_data(self, symbol: str, market_type: str = "indian") -> dict[str, Any]:
         """
         Fetch data for a specific symbol.
         Returns a dictionary containing raw data or parsed insights.
         """
-        pass
 
     @abstractmethod
-    def analyze_sentiment(self, data: Dict[str, Any]) -> float:
+    def analyze_sentiment(self, data: dict[str, Any]) -> float:
         """
         Analyze the fetched data and return a sentiment score from 0-100.
         0 = Extreme Fear/Bearish, 100 = Extreme Greed/Bullish, 50 = Neutral.
         """
-        pass
 
-    def evaluate(self, symbol: str, market_type: str = "indian") -> Dict[str, Any]:
+    def evaluate(self, symbol: str, market_type: str = "indian") -> dict[str, Any]:
         """
         Main pipeline: fetches data and computes the score.
         Returns score=None when the source has no live data, so the aggregator
@@ -74,16 +72,16 @@ class SentimentSourceRegistry:
     """
     Singleton registry to manage all sentiment sources.
     """
-    _sources: List[BaseSentimentSource] = []
+    _sources: list[BaseSentimentSource] = []
 
     @classmethod
     def register(cls, source: BaseSentimentSource):
         cls._sources.append(source)
 
     @classmethod
-    def get_all(cls) -> List[BaseSentimentSource]:
+    def get_all(cls) -> list[BaseSentimentSource]:
         return cls._sources
 
     @classmethod
-    def get_by_category(cls, category: str) -> List[BaseSentimentSource]:
+    def get_by_category(cls, category: str) -> list[BaseSentimentSource]:
         return [s for s in cls._sources if s.category == category]

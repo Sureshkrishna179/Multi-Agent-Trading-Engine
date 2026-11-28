@@ -4,12 +4,13 @@ Chart Pattern Strategies (#82–#96)
 15 structural price pattern strategies with measured move targets.
 """
 
-import pandas as pd
 import numpy as np
+import pandas as pd
+
 from src.agents.strategies import BaseStrategy, MarketRegime
 
-
 # ── Helper: Find local highs/lows ──────────────────────────────
+
 
 def _local_maxima(series: pd.Series, order: int = 5) -> pd.Series:
     """Find local maxima with given window order."""

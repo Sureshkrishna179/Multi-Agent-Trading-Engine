@@ -12,14 +12,16 @@ Provides the foundation for all 111 trading strategies:
 """
 
 from __future__ import annotations
+
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
 from typing import cast
+
 import pandas as pd
 
-
 # ── Market Regime Classification ────────────────────────────────
+
 
 class MarketRegime(Enum):
     TRENDING_BULLISH = "TRENDING_BULLISH"

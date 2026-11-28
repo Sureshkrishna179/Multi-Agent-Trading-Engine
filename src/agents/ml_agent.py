@@ -13,11 +13,12 @@ Production-grade ML agent with two operating modes:
 Pre-train models offline via: python scripts/train_models.py
 """
 
-import os
 import json
+import os
 import time
-import pandas as pd
+
 import numpy as np
+import pandas as pd
 
 try:
     import ta.momentum

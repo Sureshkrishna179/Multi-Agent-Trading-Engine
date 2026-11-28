@@ -9,12 +9,12 @@ Run this script at 8:45 AM IST (Indian Market) or anytime for Crypto (24/7).
 Usage: python -m src.morning_scanner
 """
 
-import sys
-import os
 import json
+import os
+import sys
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from datetime import datetime, timezone, timedelta
 
 # Ensure project root is on path
 root_dir = Path(__file__).resolve().parent.parent
@@ -22,9 +22,8 @@ if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
 from src import config
-from src.screener import screen_universe
 from src.pipeline import run_pipeline
-
+from src.screener import screen_universe
 
 CACHE_DIR = ".cache"
 REPORT_FILE = os.path.join(CACHE_DIR, "morning_report.json")
@@ -42,7 +41,7 @@ def run_morning_scan(top_per_market: int = 5) -> dict:
     print("=" * 65)
 
     ist_offset = timedelta(hours=5, minutes=30)
-    now_ist = datetime.now(timezone.utc) + ist_offset
+    now_ist = datetime.now(UTC) + ist_offset
     print(f"   Scan Time: {now_ist.strftime('%Y-%m-%d %I:%M %p IST')}")
 
     all_results = []

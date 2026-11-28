@@ -8,8 +8,8 @@ a BUY, SELL, or HOLD signal with confidence scoring.
 
 from src.agents.strategies import BaseStrategy, MarketRegime
 
-
 # ── Helper Functions ────────────────────────────────────────────
+
 
 def _body(candle) -> float:
     """Signed body: positive = green, negative = red."""

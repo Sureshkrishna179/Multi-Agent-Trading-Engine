@@ -16,10 +16,11 @@ CPU Time: < 2 seconds for the entire 50-ticker screen.
 
 import time
 import xml.etree.ElementTree as ET
-from urllib.request import Request, urlopen
-import pandas as pd
-import numpy as np
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.request import Request, urlopen
+
+import numpy as np
+import pandas as pd
 
 try:
     import httpx
@@ -37,7 +38,7 @@ except ImportError:
     BeautifulSoup = None
 
 from src import config
-from src.connectors import indian_market, crypto_market
+from src.connectors import crypto_market, indian_market
 
 POSITIVE_NEWS = {
     "surge",
@@ -349,13 +350,13 @@ def _compute_screen_score(df: pd.DataFrame) -> dict | None:
 
     # Sweet-spot room-to-run bonus (avoid chasing late exhausted moves)
     room_bonus = 0.0
-    if setup_bias == "LONG" and 48 <= rsi_14 <= 72:
+    if (setup_bias == "LONG" and 48 <= rsi_14 <= 72) or (
+        setup_bias == "SHORT" and 28 <= rsi_14 <= 52
+    ):
         room_bonus = 0.45
-    elif setup_bias == "SHORT" and 28 <= rsi_14 <= 52:
-        room_bonus = 0.45
-    elif setup_bias == "LONG" and rsi_14 > 82:
-        room_bonus = -0.35
-    elif setup_bias == "SHORT" and rsi_14 < 18:
+    elif (setup_bias == "LONG" and rsi_14 > 82) or (
+        setup_bias == "SHORT" and rsi_14 < 18
+    ):
         room_bonus = -0.35
 
     # Composite 1-2 day swing potential score (capped components prevent single-tick outliers)
