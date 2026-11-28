@@ -44,12 +44,12 @@ def fetch_ohlcv(
     # Keep only the essential OHLCV columns
     essential_cols = ["open", "high", "low", "close", "volume"]
     available = [c for c in essential_cols if c in df.columns]
-    df = df[available].copy()
+    result = pd.DataFrame(df[available].copy())
 
     # Drop rows with missing data
-    df.dropna(inplace=True)
+    result.dropna(inplace=True)
 
-    return df
+    return result
 
 
 def get_current_price(symbol: str) -> float:

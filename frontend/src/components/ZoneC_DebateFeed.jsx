@@ -1,5 +1,5 @@
 import React from 'react';
-import { Flame, ShieldAlert, Award, AlertTriangle, Sparkles, MessageSquare } from 'lucide-react';
+import { Award, AlertTriangle, Sparkles, MessageSquare } from 'lucide-react';
 import { formatPrice } from '../utils/formatPrice';
 
 export default function ZoneC_DebateFeed({ debate = {}, tradeContext = null, fallbackMode = false }) {

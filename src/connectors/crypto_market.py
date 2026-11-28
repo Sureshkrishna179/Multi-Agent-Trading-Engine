@@ -7,6 +7,7 @@ using the CCXT library, which provides a unified API across 100+ exchanges
 """
 
 import threading
+from typing import Any
 import ccxt
 import pandas as pd
 from src import config
@@ -26,16 +27,19 @@ def _get_exchange(exchange_name: str = "kucoin") -> ccxt.Exchange:
         if key in _EXCHANGE_CACHE:
             return _EXCHANGE_CACHE[key]
 
-        exchange_map = {
-            "binance": ccxt.binance,
-            "bybit": ccxt.bybit,
-            "kucoin": ccxt.kucoin,
-            "okx": ccxt.okx,
-            "gateio": ccxt.gateio,
-            "kraken": ccxt.kraken,
+        # Map logical exchange names to ccxt module attributes (ccxt 4.x uses 'gate' for gateio)
+        ccxt_attr_map = {
+            "binance": "binance",
+            "bybit": "bybit",
+            "kucoin": "kucoin",
+            "okx": "okx",
+            "gateio": "gate",
+            "gate": "gate",
+            "kraken": "kraken",
         }
 
-        exchange_class = exchange_map.get(key, ccxt.kucoin)
+        attr_name = ccxt_attr_map.get(key, "kucoin")
+        exchange_class = getattr(ccxt, attr_name, None) or ccxt.kucoin
 
         api_key = ""
         api_secret = ""
@@ -43,12 +47,12 @@ def _get_exchange(exchange_name: str = "kucoin") -> ccxt.Exchange:
             api_key = config.BINANCE_API_KEY
             api_secret = config.BINANCE_API_SECRET
 
-        exchange_config = {"enableRateLimit": True, "timeout": 5000}
+        exchange_config: dict[str, Any] = {"enableRateLimit": True, "timeout": 5000}
         if api_key and api_secret:
             exchange_config["apiKey"] = api_key
             exchange_config["secret"] = api_secret
 
-        instance = exchange_class(exchange_config)
+        instance = exchange_class(exchange_config)  # type: ignore[arg-type]
         instance.load_markets()
         _EXCHANGE_CACHE[key] = instance
         return instance

@@ -16,7 +16,6 @@ Output:
     .models/training_report.json     — Accuracy & metrics report
 """
 
-from src import config
 import sys
 import os
 import json
@@ -31,8 +30,12 @@ root_dir = Path(__file__).resolve().parent.parent
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
+from src import config
+
 try:
-    import ta
+    import ta.momentum
+    import ta.trend
+    import ta.volatility
     import xgboost as xgb
     import joblib
     from sklearn.model_selection import train_test_split
@@ -57,7 +60,7 @@ FEATURE_COLS = [
 ]
 
 
-def fetch_training_data_indian(symbol: str, period_days: int = 365) -> pd.DataFrame:
+def fetch_training_data_indian(symbol: str, period_days: int = 365) -> pd.DataFrame | None:
     """Fetch 1 year of daily data for an Indian stock."""
     import yfinance as yf
     ticker = yf.Ticker(symbol)
@@ -66,11 +69,11 @@ def fetch_training_data_indian(symbol: str, period_days: int = 365) -> pd.DataFr
         return None
     df.columns = [col.lower() for col in df.columns]
     essential = [c for c in ["open", "high", "low", "close", "volume"] if c in df.columns]
-    df = df[essential].dropna()
+    df = pd.DataFrame(df[essential]).dropna()
     return df if len(df) >= 60 else None
 
 
-def fetch_training_data_crypto(symbol: str, limit: int = 365) -> pd.DataFrame:
+def fetch_training_data_crypto(symbol: str, limit: int = 365) -> pd.DataFrame | None:
     """Fetch 1 year of daily data for a crypto pair."""
     from src.connectors import crypto_market
     try:
@@ -80,7 +83,7 @@ def fetch_training_data_crypto(symbol: str, limit: int = 365) -> pd.DataFrame:
         return None
 
 
-def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
+def engineer_features(df: pd.DataFrame) -> pd.DataFrame | None:
     """Engineer all 15 features + target label. Must match ml_agent.py exactly."""
     df_feat = df.copy()
 
@@ -302,7 +305,7 @@ def main():
 
     # ── Save Training Report ──
     trained = [r for r in all_reports if r.get("status") == "TRAINED"]
-    avg_accuracy = np.mean([r["accuracy"] for r in trained]) if trained else 0
+    avg_accuracy = float(np.mean([r["accuracy"] for r in trained])) if trained else 0.0
 
     final_report = {
         "trained_at": datetime.now(timezone.utc).isoformat(),

@@ -16,6 +16,7 @@ try:
     from google import genai
     GENAI_SDK_AVAILABLE = True
 except ImportError:
+    genai = None
     GENAI_SDK_AVAILABLE = False
 
 # Verified models supported by the API key, prioritized for speed and availability
@@ -90,7 +91,7 @@ def _call_gemini_rest(prompt: str, api_key: str) -> tuple[str, str]:
 
 def _call_gemini(prompt: str, api_key: str) -> tuple[str, str]:
     """Calls Gemini using google-genai SDK if available, or falls back to REST."""
-    if GENAI_SDK_AVAILABLE:
+    if GENAI_SDK_AVAILABLE and genai is not None:
         try:
             client = genai.Client(api_key=api_key)
             for model_name in GEMINI_MODELS:
@@ -99,8 +100,9 @@ def _call_gemini(prompt: str, api_key: str) -> tuple[str, str]:
                         model=model_name,
                         contents=prompt,
                     )
-                    if response and getattr(response, "text", None):
-                        return response.text, model_name
+                    text = getattr(response, "text", None) if response else None
+                    if text:
+                        return str(text), model_name
                 except Exception:
                     continue
         except Exception:

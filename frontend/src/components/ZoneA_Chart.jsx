@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { createChart, ColorType, LineStyle } from 'lightweight-charts';
-import { BarChart3, TrendingUp, TrendingDown, Clock, ShieldCheck, Crosshair, XCircle } from 'lucide-react';
+import { BarChart3, TrendingUp, TrendingDown, Clock, Crosshair, XCircle } from 'lucide-react';
 import { formatPrice, getPricePrecision } from '../utils/formatPrice';
 
 export default function ZoneA_Chart({

@@ -10,10 +10,6 @@ Runs:
   - Indian Market: Monday–Friday between 09:15 AM - 03:30 PM IST (Top 5 screened setups)
 """
 
-from src.agents import risk_executor_agent  # noqa: F401
-from src.pipeline import run_pipeline
-from src.screener import screen_universe
-from src import config
 import sys
 import time
 from pathlib import Path
@@ -22,6 +18,11 @@ from datetime import datetime, timezone, timedelta
 root_dir = Path(__file__).resolve().parent
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
+
+from src import config
+from src.screener import screen_universe
+from src.pipeline import run_pipeline
+from src.agents import risk_executor_agent  # noqa: F401
 
 
 def is_indian_market_open() -> bool:

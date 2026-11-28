@@ -9,9 +9,12 @@ Output: Structured dict with indicator values, trend status, and
 a normalized Technical Confidence Score (-1.0 to +1.0).
 """
 
+from typing import cast
 import pandas as pd
 import numpy as np
-import ta
+import ta.momentum
+import ta.trend
+import ta.volatility
 from src import config
 
 
@@ -29,9 +32,9 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
         DataFrame with indicator columns appended.
     """
     df = df.copy()
-    close = df["close"]
-    high = df["high"]
-    low = df["low"]
+    close = cast(pd.Series, df["close"])
+    high = cast(pd.Series, df["high"])
+    low = cast(pd.Series, df["low"])
 
     # RSI (14-period)
     df["rsi"] = ta.momentum.RSIIndicator(close=close, window=config.RSI_PERIOD).rsi()

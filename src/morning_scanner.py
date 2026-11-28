@@ -9,9 +9,6 @@ Run this script at 8:45 AM IST (Indian Market) or anytime for Crypto (24/7).
 Usage: python -m src.morning_scanner
 """
 
-from src.pipeline import run_pipeline
-from src.screener import screen_universe
-from src import config
 import sys
 import os
 import json
@@ -23,6 +20,10 @@ from datetime import datetime, timezone, timedelta
 root_dir = Path(__file__).resolve().parent.parent
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
+
+from src import config
+from src.screener import screen_universe
+from src.pipeline import run_pipeline
 
 
 CACHE_DIR = ".cache"

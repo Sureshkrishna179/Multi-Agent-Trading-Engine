@@ -6,7 +6,7 @@ Production-grade pipeline using concurrent execution.
 Architecture (Directed Acyclic Graph):
                     ┌─ Agent 1 (Technical)  ─┐
                     ├─ Agent 2 (Sentiment)   ─┤
-  Fetch Data ──────>├─ Agent 5 (Fundamental) ─├──> Agent 3 (Strategy) ─> Agent 6 (Debate) ─> Consensus ─> Agent 4 (Risk)
+  Fetch Data ──────>├─ Agent 5 (Fundamental) ─├──> Agent 3 ─> Agent 6 ─> Consensus ─> Agent 4
                     ├─ Agent 7 (ML Brain)    ─┤
                     └─ Agent 8 (Optimizer)   ─┘
                          PARALLEL LAYER              SEQUENTIAL LAYER
@@ -33,7 +33,9 @@ from src.agents.agent_charter import compute_consensus
 from src.agents.ml_monitor import log_prediction, get_model_health
 
 
-def run_pipeline(symbol: str, market_type: str, df=None, current_price: float = None) -> dict:
+def run_pipeline(
+    symbol: str, market_type: str, df=None, current_price: float | None = None
+) -> dict:
     """
     Execute the full 8-agent trading pipeline using DAG-based parallel execution.
     """
@@ -46,16 +48,26 @@ def run_pipeline(symbol: str, market_type: str, df=None, current_price: float = 
         if market_type == "indian":
             df = indian_market.fetch_ohlcv(symbol, period_days=120)
             if current_price is None:
-                current_price = float(df["close"].iloc[-1]) if not df.empty else indian_market.get_current_price(symbol)
+                current_price = (
+                    float(df["close"].iloc[-1])
+                    if not df.empty
+                    else indian_market.get_current_price(symbol)
+                )
         else:
             df = crypto_market.fetch_ohlcv(symbol, timeframe="4h", limit=120)
             if current_price is None:
-                current_price = float(df["close"].iloc[-1]) if not df.empty else crypto_market.get_current_price(symbol)
+                current_price = (
+                    float(df["close"].iloc[-1])
+                    if not df.empty
+                    else crypto_market.get_current_price(symbol)
+                )
     elif current_price is None and not df.empty:
         current_price = float(df["close"].iloc[-1])
 
     if df is None or df.empty or current_price is None or current_price <= 0:
-        raise ValueError(f"Insufficient valid market data for {symbol} ({market_type}).")
+        raise ValueError(
+            f"Insufficient valid market data for {symbol} ({market_type})."
+        )
 
     # ══════════════════════════════════════════════════════════════
     # PHASE 1: PARALLEL AGENT EXECUTION (Non-blocking DAG Layer)
@@ -66,16 +78,25 @@ def run_pipeline(symbol: str, market_type: str, df=None, current_price: float = 
         return ("agent_1_technical", technical_agent.analyze(df.copy(), symbol))
 
     def _run_sentiment():
-        return ("agent_2_sentiment", sentiment_agent.analyze(symbol=symbol, market_type=market_type))
+        return (
+            "agent_2_sentiment",
+            sentiment_agent.analyze(symbol=symbol, market_type=market_type),
+        )
 
     def _run_fundamental():
-        return ("agent_5_fundamental", fundamental_agent.analyze(symbol=symbol, market_type=market_type))
+        return (
+            "agent_5_fundamental",
+            fundamental_agent.analyze(symbol=symbol, market_type=market_type),
+        )
 
     def _run_ml():
         return ("agent_7_ml", ml_agent.analyze(df.copy(), symbol))
 
     def _run_optimizer():
-        return ("agent_8_optimizer", strategy_optimizer.prune_strategies(df.copy(), market_type=market_type))
+        return (
+            "agent_8_optimizer",
+            strategy_optimizer.prune_strategies(df.copy(), market_type=market_type),
+        )
 
     task_result_keys = {
         "_run_technical": "agent_1_technical",
@@ -84,7 +105,13 @@ def run_pipeline(symbol: str, market_type: str, df=None, current_price: float = 
         "_run_ml": "agent_7_ml",
         "_run_optimizer": "agent_8_optimizer",
     }
-    parallel_tasks = [_run_technical, _run_sentiment, _run_fundamental, _run_ml, _run_optimizer]
+    parallel_tasks = [
+        _run_technical,
+        _run_sentiment,
+        _run_fundamental,
+        _run_ml,
+        _run_optimizer,
+    ]
 
     with ThreadPoolExecutor(max_workers=5, thread_name_prefix="agent") as executor:
         futures = {executor.submit(task): task.__name__ for task in parallel_tasks}
@@ -109,13 +136,17 @@ def run_pipeline(symbol: str, market_type: str, df=None, current_price: float = 
     # PHASE 2: SEQUENTIAL — Agent 3 (Strategy Selection)
     # ══════════════════════════════════════════════════════════════
     df_enriched = technical_agent.compute_indicators(df.copy())
-    strat_result = strategy_agent.analyze(tech_result, sent_result, current_price, df=df_enriched)
+    strat_result = strategy_agent.analyze(
+        tech_result, sent_result, current_price, df=df_enriched
+    )
 
     # ══════════════════════════════════════════════════════════════
     # PHASE 3: SEQUENTIAL — Agent 6 (Bull vs Bear Debate)
     # Depends on: Agents 1, 2, 3, 5 outputs
     # ══════════════════════════════════════════════════════════════
-    debate_result = debate_agent.debate(symbol, tech_result, sent_result, strat_result, fund_result)
+    debate_result = debate_agent.debate(
+        symbol, tech_result, sent_result, strat_result, fund_result
+    )
 
     # ══════════════════════════════════════════════════════════════
     # PHASE 4: WEIGHTED CONSENSUS ENGINE
@@ -173,27 +204,19 @@ def run_pipeline(symbol: str, market_type: str, df=None, current_price: float = 
         "action": consensus["consensus_action"],
         "confidence": consensus["confidence"],
         "entry_price": config.round_price(current_price),
-        "reasoning": f"Weighted Consensus: {
-            consensus['strength']} {
-            consensus['consensus_action']} (Score: {
-                consensus['consensus_score']:.2f})",
+        "reasoning": (
+            f"Weighted Consensus: {consensus['strength']} "
+            f"{consensus['consensus_action']} (Score: {consensus['consensus_score']:.2f})"
+        ),
         "stop_loss": stop_loss,
         "take_profit": take_profit,
         "risk_reward_ratio": rr_ratio,
         "consensus_score": consensus["consensus_score"],
-        "consensus_action": f"{
-            consensus['strength']} {
-            consensus['consensus_action']}",
+        "consensus_action": f"{consensus['strength']} {consensus['consensus_action']}",
         "debate": {
-            "bull": debate_result.get(
-                "bull_case",
-                "N/A"),
-            "bear": debate_result.get(
-                "bear_case",
-                "N/A"),
-            "judge": debate_result.get(
-                "judge_decision",
-                "N/A"),
+            "bull": debate_result.get("bull_case", "N/A"),
+            "bear": debate_result.get("bear_case", "N/A"),
+            "judge": debate_result.get("judge_decision", "N/A"),
             "model_used": debate_result.get("model_used"),
         },
     }
@@ -228,6 +251,10 @@ def _get_fallback(task_name: str) -> dict:
         "_run_sentiment": {"sentiment_score": 50, "sentiment_label": "NEUTRAL"},
         "_run_fundamental": {"recommendation": "HOLD"},
         "_run_ml": {"action": "HOLD", "confidence": 0.0},
-        "_run_optimizer": {"pruned": 0, "total_tested": 0, "active_alpha_strategies": 0},
+        "_run_optimizer": {
+            "pruned": 0,
+            "total_tested": 0,
+            "active_alpha_strategies": 0,
+        },
     }
     return fallbacks.get(task_name, {})

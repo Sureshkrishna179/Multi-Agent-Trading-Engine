@@ -31,9 +31,9 @@ EXECUTION_MODE = os.getenv("EXECUTION_MODE", "PAPER")  # "PAPER" or "LIVE"
 
 
 # ── Capital & Risk Parameters ───────────────────────────────────
-DEFAULT_CAPITAL_INR = float(os.getenv("DEFAULT_CAPITAL_INR", 100_000))   # ₹1,00,000
-DEFAULT_CAPITAL_USD = float(os.getenv("DEFAULT_CAPITAL_USD", 10_000))    # $10,000
-MAX_RISK_PER_TRADE = float(os.getenv("MAX_RISK_PER_TRADE", 0.02))      # 2% max risk
+DEFAULT_CAPITAL_INR = float(os.getenv("DEFAULT_CAPITAL_INR", "100000"))   # ₹1,00,000
+DEFAULT_CAPITAL_USD = float(os.getenv("DEFAULT_CAPITAL_USD", "10000"))    # $10,000
+MAX_RISK_PER_TRADE = float(os.getenv("MAX_RISK_PER_TRADE", "0.02"))      # 2% max risk
 MIN_RISK_REWARD = 2.0   # Minimum Risk-to-Reward ratio (1:2)
 MAX_DAILY_DRAWDOWN = 0.06  # 6% max daily drawdown — halt all trading
 

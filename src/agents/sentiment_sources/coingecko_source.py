@@ -57,13 +57,14 @@ class CoinGeckoSource(BaseSentimentSource):
                 localization=False,
                 tickers=False,
                 market_data=False,
-                sparkline=False)
+                sparkline=False,
+            )
 
             return {
                 "community_score": data.get("community_score", 50.0),
                 "liquidity_score": data.get("liquidity_score", 50.0),
                 "upvotes_percentage": data.get("sentiment_votes_up_percentage", 50.0),
-                "count": 1  # Representing 1 successful API pull
+                "count": 1,  # Representing 1 successful API pull
             }
         except Exception as e:
             print(f"CoinGecko API Error: {e}")

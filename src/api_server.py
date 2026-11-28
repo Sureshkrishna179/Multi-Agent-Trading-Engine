@@ -5,12 +5,6 @@ Production REST & WebSocket API powering the custom React / HTML5 Dark Terminal.
 Decouples the 8-Agent algorithmic trading engine from the user interface.
 """
 
-from src.connectors.live_ticker import check_volatility, get_recent_alerts
-from src.connectors import indian_market, crypto_market
-from src.agents import risk_executor_agent
-from src.screener import screen_universe, screen_with_context  # noqa: F401
-from src.pipeline import run_pipeline
-from src import config
 import os
 import sys
 import asyncio
@@ -26,11 +20,17 @@ root_dir = Path(__file__).resolve().parent.parent
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
+from src import config
+from src.pipeline import run_pipeline
+from src.screener import screen_with_context
+from src.agents import risk_executor_agent
+from src.connectors import indian_market, crypto_market
+from src.connectors.live_ticker import check_volatility, get_recent_alerts
 
 app = FastAPI(
     title="Multi-Agent Trading Engine API",
     description="Asynchronous institutional backend for 8-agent algorithmic trading",
-    version="2.0.0"
+    version="2.0.0",
 )
 
 # Enable CORS for local development and production frontends
@@ -42,9 +42,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
 # ── WebSocket Connection Manager ──────────────────────────────────────────────
-
-
 class ConnectionManager:
     def __init__(self):
         self.active_connections: List[WebSocket] = []
@@ -70,13 +69,14 @@ manager = ConnectionManager()
 
 # ── REST API Endpoints ────────────────────────────────────────────────────────
 
+
 @app.get("/api/health")
 def health_check():
     return {
         "status": "ONLINE",
         "engine": "8-Agent Async DAG",
         "mode": config.EXECUTION_MODE,
-        "active_clients": len(manager.active_connections)
+        "active_clients": len(manager.active_connections),
     }
 
 
@@ -93,7 +93,7 @@ def get_portfolio(market: str = Query("indian")):
         "daily_pnl": status["daily_pnl"],
         "open_positions": status["open_positions"],
         "total_trades": status["total_trades"],
-        "positions": status.get("positions", [])
+        "positions": status.get("positions", []),
     }
 
 
@@ -107,16 +107,15 @@ def get_trades(market: Optional[str] = Query(None)):
 @app.get("/api/watchlists")
 def get_watchlists():
     """Returns the default Indian and Crypto watchlists."""
-    return {
-        "indian": config.INDIAN_WATCHLIST,
-        "crypto": config.CRYPTO_WATCHLIST
-    }
+    return {"indian": config.INDIAN_WATCHLIST, "crypto": config.CRYPTO_WATCHLIST}
 
 
 @app.get("/api/screen")
 async def get_screened_universe(market: str = Query("indian"), top_n: int = Query(5)):
     """Fast Macro News Pulse + 3-step funnel screener across 50 tickers (0 Gemini calls)."""
-    clean_market = market.lower() if market.lower() in ("indian", "crypto") else "indian"
+    clean_market = (
+        market.lower() if market.lower() in ("indian", "crypto") else "indian"
+    )
     loop = asyncio.get_running_loop()
     result = await loop.run_in_executor(None, screen_with_context, clean_market, top_n)
     return result
@@ -140,20 +139,23 @@ def get_ohlcv(symbol: str, market: str = "indian"):
             df = crypto_market.fetch_ohlcv(clean_symbol, timeframe="1d", limit=60)
 
         dedup = {}
-        for index, row in df.iterrows():
-            time_str = index.strftime("%Y-%m-%d") if hasattr(index, "strftime") else str(index)[:10]
+        for index, row in zip(df.index, df.to_dict("records"), strict=True):
+            fmt_fn = getattr(index, "strftime", None)
+            time_str = fmt_fn("%Y-%m-%d") if callable(fmt_fn) else str(index)[:10]
+            raw_vol = row.get("volume", 0)
+            vol_val = float(raw_vol) if raw_vol is not None else 0.0
             dedup[time_str] = {
                 "time": time_str,
-                "open": config.round_price(row["open"]),
-                "high": config.round_price(row["high"]),
-                "low": config.round_price(row["low"]),
-                "close": config.round_price(row["close"]),
-                "volume": round(float(row.get("volume", 0)), 2),
+                "open": config.round_price(float(row["open"])),
+                "high": config.round_price(float(row["high"])),
+                "low": config.round_price(float(row["low"])),
+                "close": config.round_price(float(row["close"])),
+                "volume": round(vol_val, 2),
             }
         candles = [dedup[k] for k in sorted(dedup.keys())]
         return {"symbol": clean_symbol, "market": clean_market, "candles": candles}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 class ScanRequest(BaseModel):
@@ -171,14 +173,14 @@ async def scan_symbol(req: ScanRequest):
     market = req.market_type.lower()
 
     if market not in ("indian", "crypto"):
-        raise HTTPException(status_code=400, detail="market_type must be 'indian' or 'crypto'")
+        raise HTTPException(
+            status_code=400, detail="market_type must be 'indian' or 'crypto'"
+        )
 
     # Broadcast scan initiation event
-    await manager.broadcast({
-        "type": "SCAN_STARTED",
-        "symbol": symbol,
-        "market": market
-    })
+    await manager.broadcast(
+        {"type": "SCAN_STARTED", "symbol": symbol, "market": market}
+    )
 
     try:
         # Run pipeline asynchronously in a worker thread so the API remains non-blocking
@@ -205,7 +207,7 @@ async def scan_symbol(req: ScanRequest):
                 "action": consensus.get("consensus_action", "HOLD"),
                 "strength": consensus.get("strength", "WEAK"),
                 "confidence": consensus.get("confidence", 0.0),
-                "agent_votes": consensus.get("agent_votes", {})
+                "agent_votes": consensus.get("agent_votes", {}),
             },
             "technical": tech,
             "sentiment": res.get("agent_2_sentiment", {}),
@@ -218,38 +220,36 @@ async def scan_symbol(req: ScanRequest):
             "risk": risk_exec.get("risk_validation", {}),
             "trade_record": trade_record,
             "portfolio": risk_exec.get("portfolio_status", {}),
-            "volatility_alert": vol_alert
+            "volatility_alert": vol_alert,
         }
 
         # Broadcast completion to all connected terminals
-        await manager.broadcast({
-            "type": "SCAN_COMPLETED",
-            "data": output
-        })
+        await manager.broadcast({"type": "SCAN_COMPLETED", "data": output})
 
         return output
 
     except Exception as e:
         error_msg = str(e)
-        await manager.broadcast({
-            "type": "SCAN_FAILED",
-            "symbol": symbol,
-            "error": error_msg
-        })
-        raise HTTPException(status_code=500, detail=error_msg)
+        await manager.broadcast(
+            {"type": "SCAN_FAILED", "symbol": symbol, "error": error_msg}
+        )
+        raise HTTPException(status_code=500, detail=error_msg) from e
 
 
 # ── WebSocket Real-Time Channel ───────────────────────────────────────────────
+
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     await manager.connect(websocket)
     try:
-        await websocket.send_json({
-            "type": "CONNECTED",
-            "message": "Connected to Multi-Agent Trading Engine WebSocket",
-            "mode": config.EXECUTION_MODE
-        })
+        await websocket.send_json(
+            {
+                "type": "CONNECTED",
+                "message": "Connected to Multi-Agent Trading Engine WebSocket",
+                "mode": config.EXECUTION_MODE,
+            }
+        )
         while True:
             # Keep connection alive & handle incoming client messages
             data = await websocket.receive_text()
@@ -279,5 +279,6 @@ def serve_frontend():
 
 if __name__ == "__main__":
     import uvicorn
-    port = int(os.getenv("PORT", 8000))
+
+    port = int(os.getenv("PORT", "8000"))
     uvicorn.run(app, host="0.0.0.0", port=port)

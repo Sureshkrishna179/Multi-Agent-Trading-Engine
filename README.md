@@ -1,6 +1,6 @@
 ---
 title: Multi Agent Trading Engine
-emoji: ⬡
+emoji: 📈
 colorFrom: purple
 colorTo: indigo
 sdk: docker

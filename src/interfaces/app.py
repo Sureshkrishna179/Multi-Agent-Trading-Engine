@@ -1,11 +1,13 @@
-from src.interfaces.terminal_ui import inject_css
-from src.morning_scanner import load_morning_report
-import streamlit as st
 import sys
 from pathlib import Path
-root_dir = Path(__file__).resolve().parent.parent
+
+root_dir = Path(__file__).resolve().parent.parent.parent
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
+
+import streamlit as st
+from src.interfaces.terminal_ui import inject_css
+from src.morning_scanner import load_morning_report
 
 
 st.set_page_config(

@@ -5,19 +5,26 @@ Trend-Following Strategies (#32–#46)
 Uses moving average crossovers, SuperTrend, Ichimoku, Parabolic SAR, etc.
 """
 
+from typing import cast
 import pandas as pd
 import numpy as np
-import ta
+import ta.trend
+import ta.volatility
 from src.agents.strategies import BaseStrategy, MarketRegime
 
 
 # ── #32: SMA Crossover (9/21) ──────────────────────────────────
 
+
 class SMACrossover_9_21(BaseStrategy):
     name = "SMA Crossover 9/21"
     category = "trend"
     description = "Short-term: SMA 9 crosses above/below SMA 21"
-    suitable_regimes = [MarketRegime.TRENDING_BULLISH, MarketRegime.TRENDING_BEARISH, MarketRegime.BREAKOUT]
+    suitable_regimes = [
+        MarketRegime.TRENDING_BULLISH,
+        MarketRegime.TRENDING_BEARISH,
+        MarketRegime.BREAKOUT,
+    ]
     weight = 1.2
 
     def evaluate(self, df, sentiment_data=None):
@@ -29,19 +36,28 @@ class SMACrossover_9_21(BaseStrategy):
         curr, prev = df.iloc[-1], df.iloc[-2]
         if pd.notna(curr["sma_9"]) and pd.notna(prev["sma_9"]):
             if prev["sma_9"] <= prev["sma_21"] and curr["sma_9"] > curr["sma_21"]:
-                return self._triggered("BUY", 0.7, "SMA 9 crossed above SMA 21 — bullish crossover")
+                return self._triggered(
+                    "BUY", 0.7, "SMA 9 crossed above SMA 21 — bullish crossover"
+                )
             if prev["sma_9"] >= prev["sma_21"] and curr["sma_9"] < curr["sma_21"]:
-                return self._triggered("SELL", 0.7, "SMA 9 crossed below SMA 21 — bearish crossover")
+                return self._triggered(
+                    "SELL", 0.7, "SMA 9 crossed below SMA 21 — bearish crossover"
+                )
         return self._not_triggered()
 
 
 # ── #33: EMA Crossover (9/21) ──────────────────────────────────
 
+
 class EMACrossover_9_21(BaseStrategy):
     name = "EMA Crossover 9/21"
     category = "trend"
     description = "Faster than SMA crossover — better for crypto"
-    suitable_regimes = [MarketRegime.TRENDING_BULLISH, MarketRegime.TRENDING_BEARISH, MarketRegime.BREAKOUT]
+    suitable_regimes = [
+        MarketRegime.TRENDING_BULLISH,
+        MarketRegime.TRENDING_BEARISH,
+        MarketRegime.BREAKOUT,
+    ]
     weight = 1.3
 
     def evaluate(self, df, sentiment_data=None):
@@ -52,13 +68,18 @@ class EMACrossover_9_21(BaseStrategy):
         df["ema_21"] = df["close"].ewm(span=21, adjust=False).mean()
         curr, prev = df.iloc[-1], df.iloc[-2]
         if prev["ema_9"] <= prev["ema_21"] and curr["ema_9"] > curr["ema_21"]:
-            return self._triggered("BUY", 0.72, "EMA 9 crossed above EMA 21 — fast bullish crossover")
+            return self._triggered(
+                "BUY", 0.72, "EMA 9 crossed above EMA 21 — fast bullish crossover"
+            )
         if prev["ema_9"] >= prev["ema_21"] and curr["ema_9"] < curr["ema_21"]:
-            return self._triggered("SELL", 0.72, "EMA 9 crossed below EMA 21 — fast bearish crossover")
+            return self._triggered(
+                "SELL", 0.72, "EMA 9 crossed below EMA 21 — fast bearish crossover"
+            )
         return self._not_triggered()
 
 
 # ── #34: Golden Cross (50/200) ─────────────────────────────────
+
 
 class GoldenCross(BaseStrategy):
     name = "Golden Cross 50/200"
@@ -76,13 +97,21 @@ class GoldenCross(BaseStrategy):
             return self._not_triggered()
         curr_50, prev_50 = sma_50.iloc[-1], sma_50.iloc[-2]
         curr_200, prev_200 = sma_200.iloc[-1], sma_200.iloc[-2]
-        if pd.notna(curr_50) and pd.notna(curr_200) and pd.notna(prev_50) and pd.notna(prev_200):
+        if (
+            pd.notna(curr_50)
+            and pd.notna(curr_200)
+            and pd.notna(prev_50)
+            and pd.notna(prev_200)
+        ):
             if prev_50 <= prev_200 and curr_50 > curr_200:
-                return self._triggered("BUY", 0.85, "Golden Cross — SMA 50 crossed above SMA 200")
+                return self._triggered(
+                    "BUY", 0.85, "Golden Cross — SMA 50 crossed above SMA 200"
+                )
         return self._not_triggered()
 
 
 # ── #35: Death Cross (50/200) ──────────────────────────────────
+
 
 class DeathCross(BaseStrategy):
     name = "Death Cross 50/200"
@@ -100,19 +129,31 @@ class DeathCross(BaseStrategy):
             return self._not_triggered()
         curr_50, prev_50 = sma_50.iloc[-1], sma_50.iloc[-2]
         curr_200, prev_200 = sma_200.iloc[-1], sma_200.iloc[-2]
-        if pd.notna(curr_50) and pd.notna(curr_200) and pd.notna(prev_50) and pd.notna(prev_200):
+        if (
+            pd.notna(curr_50)
+            and pd.notna(curr_200)
+            and pd.notna(prev_50)
+            and pd.notna(prev_200)
+        ):
             if prev_50 >= prev_200 and curr_50 < curr_200:
-                return self._triggered("SELL", 0.85, "Death Cross — SMA 50 crossed below SMA 200")
+                return self._triggered(
+                    "SELL", 0.85, "Death Cross — SMA 50 crossed below SMA 200"
+                )
         return self._not_triggered()
 
 
 # ── #36: SuperTrend ────────────────────────────────────────────
 
+
 class SuperTrend(BaseStrategy):
     name = "SuperTrend"
     category = "trend"
     description = "ATR-based trend indicator — flips green/red"
-    suitable_regimes = [MarketRegime.TRENDING_BULLISH, MarketRegime.TRENDING_BEARISH, MarketRegime.BREAKOUT]
+    suitable_regimes = [
+        MarketRegime.TRENDING_BULLISH,
+        MarketRegime.TRENDING_BEARISH,
+        MarketRegime.BREAKOUT,
+    ]
     weight = 1.5
 
     def evaluate(self, df, sentiment_data=None):
@@ -120,7 +161,12 @@ class SuperTrend(BaseStrategy):
             return self._not_triggered()
         df = df.copy()
         period, multiplier = 10, 3.0
-        atr = ta.volatility.AverageTrueRange(df["high"], df["low"], df["close"], window=period).average_true_range()
+        atr = ta.volatility.AverageTrueRange(
+            cast(pd.Series, df["high"]),
+            cast(pd.Series, df["low"]),
+            cast(pd.Series, df["close"]),
+            window=period,
+        ).average_true_range()
         hl2 = (df["high"] + df["low"]) / 2
         upper = hl2 + multiplier * atr
         lower = hl2 - multiplier * atr
@@ -150,6 +196,7 @@ class SuperTrend(BaseStrategy):
 
 # ── #37: Parabolic SAR ────────────────────────────────────────
 
+
 class ParabolicSAR(BaseStrategy):
     name = "Parabolic SAR"
     category = "trend"
@@ -160,7 +207,11 @@ class ParabolicSAR(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 5:
             return self._not_triggered()
-        psar = ta.trend.PSARIndicator(df["high"], df["low"], df["close"])
+        psar = ta.trend.PSARIndicator(
+            cast(pd.Series, df["high"]),
+            cast(pd.Series, df["low"]),
+            cast(pd.Series, df["close"]),
+        )
         psar_up = psar.psar_up()
         psar_down = psar.psar_down()
         curr_up = psar_up.iloc[-1]
@@ -170,13 +221,18 @@ class ParabolicSAR(BaseStrategy):
 
         # Flip from bearish (dots above) to bullish (dots below)
         if pd.notna(curr_up) and pd.isna(prev_up):
-            return self._triggered("BUY", 0.68, "Parabolic SAR flipped bullish — dots moved below price")
+            return self._triggered(
+                "BUY", 0.68, "Parabolic SAR flipped bullish — dots moved below price"
+            )
         if pd.notna(curr_down) and pd.isna(prev_down):
-            return self._triggered("SELL", 0.68, "Parabolic SAR flipped bearish — dots moved above price")
+            return self._triggered(
+                "SELL", 0.68, "Parabolic SAR flipped bearish — dots moved above price"
+            )
         return self._not_triggered()
 
 
 # ── #38: ADX Trend Strength ────────────────────────────────────
+
 
 class ADXTrendStrength(BaseStrategy):
     name = "ADX Trend Strength"
@@ -188,7 +244,12 @@ class ADXTrendStrength(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 20:
             return self._not_triggered()
-        adx_ind = ta.trend.ADXIndicator(df["high"], df["low"], df["close"], window=14)
+        adx_ind = ta.trend.ADXIndicator(
+            cast(pd.Series, df["high"]),
+            cast(pd.Series, df["low"]),
+            cast(pd.Series, df["close"]),
+            window=14,
+        )
         adx = adx_ind.adx()
         plus_di = adx_ind.adx_pos()
         minus_di = adx_ind.adx_neg()
@@ -200,15 +261,22 @@ class ADXTrendStrength(BaseStrategy):
         if curr_adx > 25:
             if pd.notna(curr_plus) and pd.notna(curr_minus):
                 if curr_plus > curr_minus:
-                    return self._triggered("BUY", min(0.8, curr_adx /
-                                                      100), f"ADX={curr_adx:.0f} strong bullish trend (+DI > -DI)")
+                    return self._triggered(
+                        "BUY",
+                        min(0.8, curr_adx / 100),
+                        f"ADX={curr_adx:.0f} strong bullish trend (+DI > -DI)",
+                    )
                 else:
-                    return self._triggered("SELL", min(0.8, curr_adx / 100),
-                                           f"ADX={curr_adx:.0f} strong bearish trend (-DI > +DI)")
+                    return self._triggered(
+                        "SELL",
+                        min(0.8, curr_adx / 100),
+                        f"ADX={curr_adx:.0f} strong bearish trend (-DI > +DI)",
+                    )
         return self._not_triggered()
 
 
 # ── #39: Ichimoku Cloud ───────────────────────────────────────
+
 
 class IchimokuCloud(BaseStrategy):
     name = "Ichimoku Cloud"
@@ -220,7 +288,13 @@ class IchimokuCloud(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 52:
             return self._not_triggered()
-        ich = ta.trend.IchimokuIndicator(df["high"], df["low"], window1=9, window2=26, window3=52)
+        ich = ta.trend.IchimokuIndicator(
+            cast(pd.Series, df["high"]),
+            cast(pd.Series, df["low"]),
+            window1=9,
+            window2=26,
+            window3=52,
+        )
         tenkan = ich.ichimoku_conversion_line()
         kijun = ich.ichimoku_base_line()
         span_a = ich.ichimoku_a()
@@ -240,20 +314,29 @@ class IchimokuCloud(BaseStrategy):
 
         # Bullish: price above cloud + Tenkan above Kijun
         if price > cloud_top and t > k:
-            return self._triggered("BUY", 0.8, "Ichimoku bullish: price above cloud, Tenkan > Kijun")
+            return self._triggered(
+                "BUY", 0.8, "Ichimoku bullish: price above cloud, Tenkan > Kijun"
+            )
         # Bearish: price below cloud + Tenkan below Kijun
         if price < cloud_bottom and t < k:
-            return self._triggered("SELL", 0.8, "Ichimoku bearish: price below cloud, Tenkan < Kijun")
+            return self._triggered(
+                "SELL", 0.8, "Ichimoku bearish: price below cloud, Tenkan < Kijun"
+            )
         return self._not_triggered()
 
 
 # ── #40: Donchian Channel Breakout ─────────────────────────────
 
+
 class DonchianBreakout(BaseStrategy):
     name = "Donchian Channel Breakout"
     category = "trend"
     description = "Price breaks 20-day high or low"
-    suitable_regimes = [MarketRegime.BREAKOUT, MarketRegime.TRENDING_BULLISH, MarketRegime.TRENDING_BEARISH]
+    suitable_regimes = [
+        MarketRegime.BREAKOUT,
+        MarketRegime.TRENDING_BULLISH,
+        MarketRegime.TRENDING_BEARISH,
+    ]
     weight = 1.3
 
     def evaluate(self, df, sentiment_data=None):
@@ -263,85 +346,122 @@ class DonchianBreakout(BaseStrategy):
         low_20 = df["low"].iloc[-21:-1].min()
         price = df["close"].iloc[-1]
         if price > high_20:
-            return self._triggered("BUY", 0.75, f"Donchian breakout — price {price:.2f} > 20-day high {high_20:.2f}")
+            return self._triggered(
+                "BUY",
+                0.75,
+                f"Donchian breakout — price {price:.2f} > 20-day high {high_20:.2f}",
+            )
         if price < low_20:
-            return self._triggered("SELL", 0.75, f"Donchian breakdown — price {price:.2f} < 20-day low {low_20:.2f}")
+            return self._triggered(
+                "SELL",
+                0.75,
+                f"Donchian breakdown — price {price:.2f} < 20-day low {low_20:.2f}",
+            )
         return self._not_triggered()
 
 
 # ── #41: Keltner Channel Trend ─────────────────────────────────
 
+
 class KeltnerChannelTrend(BaseStrategy):
     name = "Keltner Channel Trend"
     category = "trend"
     description = "Price closes outside Keltner Channel — strong trend"
-    suitable_regimes = [MarketRegime.TRENDING_BULLISH, MarketRegime.TRENDING_BEARISH, MarketRegime.BREAKOUT]
+    suitable_regimes = [
+        MarketRegime.TRENDING_BULLISH,
+        MarketRegime.TRENDING_BEARISH,
+        MarketRegime.BREAKOUT,
+    ]
     weight = 1.2
 
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 21:
             return self._not_triggered()
-        kc = ta.volatility.KeltnerChannel(df["high"], df["low"], df["close"], window=20, window_atr=10)
+        kc = ta.volatility.KeltnerChannel(
+            cast(pd.Series, df["high"]),
+            cast(pd.Series, df["low"]),
+            cast(pd.Series, df["close"]),
+            window=20,
+            window_atr=10,
+        )
         upper = kc.keltner_channel_hband().iloc[-1]
         lower = kc.keltner_channel_lband().iloc[-1]
         price = df["close"].iloc[-1]
         if pd.notna(upper) and price > upper:
-            return self._triggered("BUY", 0.7, "Price above Keltner upper — strong bullish trend")
+            return self._triggered(
+                "BUY", 0.7, "Price above Keltner upper — strong bullish trend"
+            )
         if pd.notna(lower) and price < lower:
-            return self._triggered("SELL", 0.7, "Price below Keltner lower — strong bearish trend")
+            return self._triggered(
+                "SELL", 0.7, "Price below Keltner lower — strong bearish trend"
+            )
         return self._not_triggered()
 
 
 # ── #42: Triple EMA (TEMA) ─────────────────────────────────────
 
+
 class TripleEMA(BaseStrategy):
     name = "Triple EMA Crossover"
     category = "trend"
     description = "Reduced lag MA crossover"
-    suitable_regimes = [MarketRegime.TRENDING_BULLISH, MarketRegime.TRENDING_BEARISH, MarketRegime.BREAKOUT]
+    suitable_regimes = [
+        MarketRegime.TRENDING_BULLISH,
+        MarketRegime.TRENDING_BEARISH,
+        MarketRegime.BREAKOUT,
+    ]
     weight = 1.1
 
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 30:
             return self._not_triggered()
-        close = df["close"]
+        close = cast(pd.Series, df["close"])
         ema1 = close.ewm(span=10, adjust=False).mean()
         ema2 = ema1.ewm(span=10, adjust=False).mean()
         ema3 = ema2.ewm(span=10, adjust=False).mean()
-        tema = 3 * ema1 - 3 * ema2 + ema3
+        tema = cast(pd.Series, 3 * ema1 - 3 * ema2 + ema3)
 
-        sma_20 = close.rolling(20).mean()
+        sma_20 = cast(pd.Series, close.rolling(20).mean())
         curr_tema, prev_tema = tema.iloc[-1], tema.iloc[-2]
         curr_sma, prev_sma = sma_20.iloc[-1], sma_20.iloc[-2]
 
         if pd.notna(curr_tema) and pd.notna(curr_sma):
             if prev_tema <= prev_sma and curr_tema > curr_sma:
-                return self._triggered("BUY", 0.68, "TEMA crossed above SMA 20 — low-lag bullish signal")
+                return self._triggered(
+                    "BUY", 0.68, "TEMA crossed above SMA 20 — low-lag bullish signal"
+                )
             if prev_tema >= prev_sma and curr_tema < curr_sma:
-                return self._triggered("SELL", 0.68, "TEMA crossed below SMA 20 — low-lag bearish signal")
+                return self._triggered(
+                    "SELL", 0.68, "TEMA crossed below SMA 20 — low-lag bearish signal"
+                )
         return self._not_triggered()
 
 
 # ── #43: Hull Moving Average ───────────────────────────────────
 
+
 class HullMA(BaseStrategy):
     name = "Hull Moving Average"
     category = "trend"
     description = "Near-zero lag MA — catches trend changes early"
-    suitable_regimes = [MarketRegime.TRENDING_BULLISH, MarketRegime.TRENDING_BEARISH, MarketRegime.BREAKOUT]
+    suitable_regimes = [
+        MarketRegime.TRENDING_BULLISH,
+        MarketRegime.TRENDING_BEARISH,
+        MarketRegime.BREAKOUT,
+    ]
     weight = 1.3
 
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 20:
             return self._not_triggered()
-        close = df["close"]
+        close = cast(pd.Series, df["close"])
         period = 16
         half = int(period / 2)
         sqrt_period = int(np.sqrt(period))
         wma_half = close.rolling(half).mean()
         wma_full = close.rolling(period).mean()
-        diff = 2 * wma_half - wma_full
-        hull = diff.rolling(sqrt_period).mean()
+        diff = cast(pd.Series, 2 * wma_half - wma_full)
+        hull = cast(pd.Series, diff.rolling(sqrt_period).mean())
 
         if len(hull.dropna()) < 3:
             return self._not_triggered()
@@ -349,13 +469,18 @@ class HullMA(BaseStrategy):
         curr, prev, prev2 = hull.iloc[-1], hull.iloc[-2], hull.iloc[-3]
         if pd.notna(curr) and pd.notna(prev) and pd.notna(prev2):
             if curr > prev and prev <= prev2:
-                return self._triggered("BUY", 0.7, "Hull MA turned upward — early trend change")
+                return self._triggered(
+                    "BUY", 0.7, "Hull MA turned upward — early trend change"
+                )
             if curr < prev and prev >= prev2:
-                return self._triggered("SELL", 0.7, "Hull MA turned downward — early trend change")
+                return self._triggered(
+                    "SELL", 0.7, "Hull MA turned downward — early trend change"
+                )
         return self._not_triggered()
 
 
 # ── #44: Linear Regression Channel ─────────────────────────────
+
 
 class LinearRegressionChannel(BaseStrategy):
     name = "Linear Regression Channel"
@@ -370,25 +495,28 @@ class LinearRegressionChannel(BaseStrategy):
         close = df["close"].iloc[-20:].values
         x = np.arange(len(close))
         slope, intercept = np.polyfit(x, close, 1)
-        r_squared = 1 - np.sum((close - (slope * x + intercept)) ** 2) / np.sum((close - np.mean(close)) ** 2)
+        r_squared = 1 - np.sum((close - (slope * x + intercept)) ** 2) / np.sum(
+            (close - np.mean(close)) ** 2
+        )
 
         if r_squared > 0.7:  # Strong linear trend
             if slope > 0:
                 return self._triggered(
-                    "BUY", min(
-                        0.8, r_squared), f"Linear regression bullish (slope={
-                        slope:.2f}, R²={
-                        r_squared:.2f})")
+                    "BUY",
+                    min(0.8, r_squared),
+                    f"Linear regression bullish (slope={slope:.2f}, R²={r_squared:.2f})",
+                )
             else:
                 return self._triggered(
-                    "SELL", min(
-                        0.8, r_squared), f"Linear regression bearish (slope={
-                        slope:.2f}, R²={
-                        r_squared:.2f})")
+                    "SELL",
+                    min(0.8, r_squared),
+                    f"Linear regression bearish (slope={slope:.2f}, R²={r_squared:.2f})",
+                )
         return self._not_triggered()
 
 
 # ── #45: Aroon Indicator ──────────────────────────────────────
+
 
 class AroonIndicator(BaseStrategy):
     name = "Aroon Indicator"
@@ -400,19 +528,26 @@ class AroonIndicator(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 26:
             return self._not_triggered()
-        aroon = ta.trend.AroonIndicator(df["high"], df["low"], window=25)
+        aroon = ta.trend.AroonIndicator(
+            cast(pd.Series, df["high"]), cast(pd.Series, df["low"]), window=25
+        )
         up = aroon.aroon_up().iloc[-1]
         down = aroon.aroon_down().iloc[-1]
         if pd.isna(up) or pd.isna(down):
             return self._not_triggered()
         if up > 70 and down < 30:
-            return self._triggered("BUY", 0.7, f"Aroon bullish: Up={up:.0f}, Down={down:.0f}")
+            return self._triggered(
+                "BUY", 0.7, f"Aroon bullish: Up={up:.0f}, Down={down:.0f}"
+            )
         if down > 70 and up < 30:
-            return self._triggered("SELL", 0.7, f"Aroon bearish: Down={down:.0f}, Up={up:.0f}")
+            return self._triggered(
+                "SELL", 0.7, f"Aroon bearish: Down={down:.0f}, Up={up:.0f}"
+            )
         return self._not_triggered()
 
 
 # ── #46: TRIX Crossover ───────────────────────────────────────
+
 
 class TRIXCrossover(BaseStrategy):
     name = "TRIX Crossover"
@@ -424,13 +559,17 @@ class TRIXCrossover(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 20:
             return self._not_triggered()
-        trix = ta.trend.TRIXIndicator(df["close"], window=15)
+        trix = ta.trend.TRIXIndicator(cast(pd.Series, df["close"]), window=15)
         trix_val = trix.trix()
         curr = trix_val.iloc[-1]
         prev = trix_val.iloc[-2]
         if pd.notna(curr) and pd.notna(prev):
             if prev <= 0 and curr > 0:
-                return self._triggered("BUY", 0.65, "TRIX crossed above zero — bullish momentum")
+                return self._triggered(
+                    "BUY", 0.65, "TRIX crossed above zero — bullish momentum"
+                )
             if prev >= 0 and curr < 0:
-                return self._triggered("SELL", 0.65, "TRIX crossed below zero — bearish momentum")
+                return self._triggered(
+                    "SELL", 0.65, "TRIX crossed below zero — bearish momentum"
+                )
         return self._not_triggered()

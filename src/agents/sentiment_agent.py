@@ -63,9 +63,9 @@ def analyze(symbol: str, market_type: str = "indian") -> Dict[str, Any]:
 
     # Average scores within each category
     final_category_scores = {}
-    for cat in category_scores:
+    for cat, total_cat_score in category_scores.items():
         if category_counts[cat] > 0:
-            final_category_scores[cat] = category_scores[cat] / category_counts[cat]
+            final_category_scores[cat] = total_cat_score / category_counts[cat]
 
     # Apply global weights
     total_weight = 0.0
@@ -106,6 +106,10 @@ def analyze(symbol: str, market_type: str = "indian") -> Dict[str, Any]:
         "narrative_summary": (
             f"Live data from {len(live_sources)}/{len(results)} sources. "
             f"Score: {final_score:.1f}/100. Label: {sentiment_label}. "
-            + (f"Blocked/Empty: {', '.join(dead_sources)}." if dead_sources else "All sources live.")
-        )
+            + (
+                f"Blocked/Empty: {', '.join(dead_sources)}."
+                if dead_sources
+                else "All sources live."
+            )
+        ),
     }

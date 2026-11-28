@@ -1,5 +1,5 @@
 import React from 'react';
-import { ShieldCheck, ShieldX, Crosshair, AlertTriangle } from 'lucide-react';
+import { ShieldCheck, ShieldX, AlertTriangle } from 'lucide-react';
 
 export default function RiskCard({ risk = {}, currency = "₹" }) {
   if (!risk || Object.keys(risk).length === 0) return null;

@@ -40,12 +40,38 @@ from src import config
 from src.connectors import indian_market, crypto_market
 
 POSITIVE_NEWS = {
-    "surge", "jump", "rally", "buy", "growth", "profit", "bull", "high",
-    "upgrade", "outperform", "breakout", "gain", "record", "boom", "soar",
+    "surge",
+    "jump",
+    "rally",
+    "buy",
+    "growth",
+    "profit",
+    "bull",
+    "high",
+    "upgrade",
+    "outperform",
+    "breakout",
+    "gain",
+    "record",
+    "boom",
+    "soar",
 }
 NEGATIVE_NEWS = {
-    "crash", "plunge", "sell", "loss", "bear", "low", "downgrade",
-    "underperform", "scam", "hack", "slump", "drop", "fear", "panic", "liquidation",
+    "crash",
+    "plunge",
+    "sell",
+    "loss",
+    "bear",
+    "low",
+    "downgrade",
+    "underperform",
+    "scam",
+    "hack",
+    "slump",
+    "drop",
+    "fear",
+    "panic",
+    "liquidation",
 }
 
 
@@ -121,6 +147,7 @@ def get_macro_news_pulse(market_type: str = "indian") -> dict:
     if market_type == "crypto":
         try:
             import json as _json
+
             body = _fetch_text("https://api.alternative.me/fng/?limit=1", timeout=2.5)
             if body:
                 data = _json.loads(body).get("data", [])
@@ -157,14 +184,18 @@ def get_macro_news_pulse(market_type: str = "indian") -> dict:
     }
 
 
-def _bulk_fetch_indian(symbols: list[str], period_days: int = 120) -> dict[str, pd.DataFrame]:
+def _bulk_fetch_indian(
+    symbols: list[str], period_days: int = 120
+) -> dict[str, pd.DataFrame]:
     """
     Fetch daily (1d) OHLCV data for all Indian tickers using yfinance batch download.
     yfinance.download() with multiple tickers makes a SINGLE combined HTTP request.
     """
     import yfinance as yf
 
-    print(f"   📡 Bulk fetching {len(symbols)} Indian stocks (1d swing bars, single API call)...")
+    print(
+        f"   📡 Bulk fetching {len(symbols)} Indian stocks (1d swing bars, single API call)..."
+    )
     start = time.time()
 
     try:
@@ -180,6 +211,9 @@ def _bulk_fetch_indian(symbols: list[str], period_days: int = 120) -> dict[str, 
         print(f"   ⚠️ Bulk fetch failed ({e}), falling back to individual fetches...")
         return _fallback_individual_fetch_indian(symbols, period_days)
 
+    if raw is None or raw.empty:
+        return _fallback_individual_fetch_indian(symbols, period_days)
+
     result = {}
     is_multi = isinstance(raw.columns, pd.MultiIndex)
     for sym in symbols:
@@ -193,8 +227,10 @@ def _bulk_fetch_indian(symbols: list[str], period_days: int = 120) -> dict[str, 
             else:
                 df = raw.copy()
             df.columns = [col.lower() for col in df.columns]
-            essential = [c for c in ["open", "high", "low", "close", "volume"] if c in df.columns]
-            df = df[essential].dropna()
+            essential = [
+                c for c in ["open", "high", "low", "close", "volume"] if c in df.columns
+            ]
+            df = pd.DataFrame(df[essential]).dropna()
             if len(df) >= 20:
                 result[sym] = df
         except Exception:
@@ -208,7 +244,9 @@ def _bulk_fetch_indian(symbols: list[str], period_days: int = 120) -> dict[str, 
     return result
 
 
-def _fallback_individual_fetch_indian(symbols: list[str], period_days: int) -> dict[str, pd.DataFrame]:
+def _fallback_individual_fetch_indian(
+    symbols: list[str], period_days: int
+) -> dict[str, pd.DataFrame]:
     """Fallback: fetch each ticker individually if batch fails."""
     result = {}
     for sym in symbols:
@@ -230,7 +268,9 @@ def _bulk_fetch_crypto(
     Fetch 4-hour (4h) OHLCV data for all crypto tickers using CCXT.
     4h bars (~20 days) react quickly to 24/7 global news while supporting 1-2 day swings.
     """
-    print(f"   📡 Fetching {len(symbols)} crypto pairs ({timeframe} bars, parallel threads)...")
+    print(
+        f"   📡 Fetching {len(symbols)} crypto pairs ({timeframe} bars, parallel threads)..."
+    )
     start = time.time()
 
     result = {}
@@ -256,7 +296,7 @@ def _bulk_fetch_crypto(
     return result
 
 
-def _compute_screen_score(df: pd.DataFrame) -> dict:
+def _compute_screen_score(df: pd.DataFrame) -> dict | None:
     """
     Bidirectional 1-2 day swing potential screener (supports BOTH LONG and SHORT).
     Evaluates volume surge, price momentum, ATR range expansion, and RSI room-to-run.
@@ -264,10 +304,10 @@ def _compute_screen_score(df: pd.DataFrame) -> dict:
     if len(df) < 20:
         return None
 
-    close = df["close"].values
-    high = df["high"].values
-    low = df["low"].values
-    volume = df["volume"].values
+    close = np.asarray(df["close"].to_numpy(), dtype=float)
+    high = np.asarray(df["high"].to_numpy(), dtype=float)
+    low = np.asarray(df["low"].to_numpy(), dtype=float)
+    volume = np.asarray(df["volume"].to_numpy(), dtype=float)
 
     today_close = close[-1]
     prev_close = close[-2]
@@ -324,7 +364,9 @@ def _compute_screen_score(df: pd.DataFrame) -> dict:
     atr_component = min(atr_ratio, 3.5) * 0.25
     mom_component = min(abs(mom_3_pct), 15.0) * 0.05
 
-    screen_score = max(0.0, vol_component + move_component + atr_component + mom_component + room_bonus)
+    screen_score = max(
+        0.0, vol_component + move_component + atr_component + mom_component + room_bonus
+    )
 
     return {
         "volume_ratio": round(float(vol_ratio), 2),
@@ -342,7 +384,7 @@ def _compute_screen_score(df: pd.DataFrame) -> dict:
 
 def screen_universe(
     market_type: str = "indian",
-    top_n: int = None,
+    top_n: int | None = None,
     period_days: int = 120,
     include_news: bool = False,
 ) -> list[dict]:
@@ -384,14 +426,16 @@ def screen_universe(
         passes_volume = metrics["volume_ratio"] >= config.SCREENER_MIN_VOLUME_RATIO
         passes_move = metrics["move_pct"] >= config.SCREENER_MIN_MOVE_PCT
 
-        candidates.append({
-            "symbol": sym,
-            "market_type": market_type,
-            "timeframe": timeframe,
-            "passed_filter": passes_volume or passes_move,
-            "df": df,
-            **metrics,
-        })
+        candidates.append(
+            {
+                "symbol": sym,
+                "market_type": market_type,
+                "timeframe": timeframe,
+                "passed_filter": passes_volume or passes_move,
+                "df": df,
+                **metrics,
+            }
+        )
 
     screen_time = time.time() - screen_start
 
@@ -402,22 +446,26 @@ def screen_universe(
     passed_count = sum(1 for c in candidates if c["passed_filter"])
 
     print(f"   ✅ Screener done in {screen_time:.3f}s")
-    print(f"   📊 {passed_count}/{len(candidates)} passed filters → Top {len(top_picks)} selected")
+    print(
+        f"   📊 {passed_count}/{len(candidates)} passed filters → Top {len(top_picks)} selected"
+    )
 
     for i, pick in enumerate(top_picks, 1):
         bias_emoji = "🟢 LONG " if pick["setup_bias"] == "LONG" else "🔴 SHORT"
-        print(f"      #{i} {bias_emoji} | {pick['symbol']:15s} | "
-              f"Score: {pick['screen_score']:.2f} | "
-              f"Move: {pick['signed_move_pct']:+.2f}% | "
-              f"Vol: {pick['volume_ratio']:.1f}x | "
-              f"RSI: {pick['rsi_14']:.0f}")
+        print(
+            f"      #{i} {bias_emoji} | {pick['symbol']:15s} | "
+            f"Score: {pick['screen_score']:.2f} | "
+            f"Move: {pick['signed_move_pct']:+.2f}% | "
+            f"Vol: {pick['volume_ratio']:.1f}x | "
+            f"RSI: {pick['rsi_14']:.0f}"
+        )
 
     return top_picks
 
 
 def screen_with_context(
     market_type: str = "indian",
-    top_n: int = None,
+    top_n: int | None = None,
 ) -> dict:
     """
     Runs Macro News Pulse + 50-Asset Fast Funnel concurrently and returns
@@ -440,7 +488,9 @@ def screen_with_context(
         c["rank"] = rank
         serialized.append(c)
 
-    total_universe = len(config.INDIAN_WATCHLIST if market_type == "indian" else config.CRYPTO_WATCHLIST)
+    total_universe = len(
+        config.INDIAN_WATCHLIST if market_type == "indian" else config.CRYPTO_WATCHLIST
+    )
     timeframe = "1d" if market_type == "indian" else "4h"
 
     return {
@@ -453,7 +503,7 @@ def screen_with_context(
     }
 
 
-def screen_all_markets(top_n: int = None) -> dict:
+def screen_all_markets(top_n: int | None = None) -> dict:
     """Screens both Indian and Crypto markets. Returns combined results."""
     return {
         "indian": screen_universe("indian", top_n=top_n),

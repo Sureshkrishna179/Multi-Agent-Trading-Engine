@@ -1,0 +1,18 @@
+{
+  "include": [
+    "src",
+    "scripts",
+    "daemon.py"
+  ],
+  "exclude": [
+    "**/__pycache__",
+    ".venv",
+    "frontend",
+    ".cache",
+    ".models"
+  ],
+  "venvPath": ".",
+  "venv": ".venv",
+  "pythonVersion": "3.12",
+  "typeCheckingMode": "basic"
+}

@@ -476,7 +476,7 @@ class RisingThreeMethods(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 5:
             return self._not_triggered()
-        c1, c2, c3, c4, c5 = [df.iloc[-5 + i] for i in range(5)]
+        c1, _c2, _c3, _c4, c5 = [df.iloc[-5 + i] for i in range(5)]
         if (_is_green(c1) and _body_size(c1) > _range(c1) * 0.5
                 and _is_green(c5) and _body_size(c5) > _range(c5) * 0.5
                 and c5["close"] > c1["close"]
@@ -497,7 +497,7 @@ class FallingThreeMethods(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 5:
             return self._not_triggered()
-        c1, c2, c3, c4, c5 = [df.iloc[-5 + i] for i in range(5)]
+        c1, _c2, _c3, _c4, c5 = [df.iloc[-5 + i] for i in range(5)]
         if (_is_red(c1) and _body_size(c1) > _range(c1) * 0.5
                 and _is_red(c5) and _body_size(c5) > _range(c5) * 0.5
                 and c5["close"] < c1["close"]

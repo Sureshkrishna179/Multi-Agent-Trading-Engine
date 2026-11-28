@@ -40,7 +40,7 @@ def _default_portfolio() -> dict:
             "open_positions": [],
             "trade_history": [],
             "daily_pnl": 0.0,
-        }
+        },
     }
 
 
@@ -73,7 +73,7 @@ def calculate_position_size(
     total_capital: float,
     entry_price: float,
     stop_loss: float,
-    max_risk_fraction: float = None,
+    max_risk_fraction: float | None = None,
     market_type: str = "indian",
 ) -> dict:
     """
@@ -104,7 +104,9 @@ def calculate_position_size(
         position_size = int(raw_size)
 
     actual_risk = position_size * risk_per_unit
-    actual_risk_percent = (actual_risk / total_capital) * 100 if total_capital > 0 else 0
+    actual_risk_percent = (
+        (actual_risk / total_capital) * 100 if total_capital > 0 else 0
+    )
 
     return {
         "position_size": position_size,
@@ -135,7 +137,9 @@ def validate_trade_proposal(trade_proposal: dict, market_type: str = "indian") -
         }
 
     if stop_loss is None or entry is None or entry <= 0 or stop_loss <= 0:
-        veto_reasons.append("VETO: Trade proposal is missing a mandatory stop-loss or entry price.")
+        veto_reasons.append(
+            "VETO: Trade proposal is missing a mandatory stop-loss or entry price."
+        )
 
     if rr_ratio is not None and rr_ratio < (config.MIN_RISK_REWARD - 0.01):
         veto_reasons.append(
@@ -147,13 +151,17 @@ def validate_trade_proposal(trade_proposal: dict, market_type: str = "indian") -
     capital = portfolio["capital"]
     daily_pnl = portfolio["daily_pnl"]
 
-    if capital > 0 and daily_pnl < 0 and abs(daily_pnl) / capital >= config.MAX_DAILY_DRAWDOWN:
+    if (
+        capital > 0
+        and daily_pnl < 0
+        and abs(daily_pnl) / capital >= config.MAX_DAILY_DRAWDOWN
+    ):
         veto_reasons.append(
             f"VETO: Daily drawdown limit reached ({config.MAX_DAILY_DRAWDOWN * 100}%). "
             f"All {market_key.upper()} trading halted for today."
         )
 
-    if veto_reasons:
+    if veto_reasons or entry is None or stop_loss is None:
         return {
             "approved": False,
             "action": action,
@@ -161,7 +169,9 @@ def validate_trade_proposal(trade_proposal: dict, market_type: str = "indian") -
             "position_size": 0,
         }
 
-    sizing = calculate_position_size(capital, entry, stop_loss, market_type=market_key)
+    sizing = calculate_position_size(
+        capital, float(entry), float(stop_loss), market_type=market_key
+    )
 
     if sizing.get("error"):
         return {
@@ -175,7 +185,9 @@ def validate_trade_proposal(trade_proposal: dict, market_type: str = "indian") -
         return {
             "approved": False,
             "action": action,
-            "veto_reasons": ["VETO: Calculated position size is 0 (insufficient capital for this setup)."],
+            "veto_reasons": [
+                "VETO: Calculated position size is 0 (insufficient capital for this setup)."
+            ],
             "position_size": 0,
         }
 
@@ -200,13 +212,13 @@ def _build_trade_record(
     entry: float,
     sl: float,
     tp: float,
-    rr_ratio: float,
-    position_size: int,
+    rr_ratio: float | None,
+    position_size: float | int,
     risk_amount: float,
     risk_percent: float,
     approved: bool,
     veto_reasons: list,
-    trade_proposal: dict = None,
+    trade_proposal: dict | None = None,
 ) -> dict:
     """Create a standardized, UI-ready trade record with full date and IST time."""
     ist_tz = timezone(timedelta(hours=5, minutes=30))
@@ -268,7 +280,7 @@ def execute_paper_trade(
     validated_trade: dict,
     symbol: str,
     market_type: str = "indian",
-    trade_proposal: dict = None,
+    trade_proposal: dict | None = None,
 ) -> dict:
     """
     Execute a validated trade in Paper Trading mode (virtual simulation).
@@ -326,7 +338,7 @@ def get_portfolio_status(market_type: str = "indian") -> dict:
         }
 
 
-def get_trade_history(market_type: str = None) -> list:
+def get_trade_history(market_type: str | None = None) -> list:
     """
     Return persisted trade history (newest first).
     If market_type is None, returns combined history across both markets.
@@ -351,7 +363,9 @@ def analyze(trade_proposal: dict, symbol: str, market_type: str = "indian") -> d
 
     execution = {"executed": False, "reason": "Not approved."}
     if validation["approved"] and config.EXECUTION_MODE == "PAPER":
-        execution = execute_paper_trade(validation, symbol, market_key, trade_proposal=trade_proposal)
+        execution = execute_paper_trade(
+            validation, symbol, market_key, trade_proposal=trade_proposal
+        )
     elif not validation["approved"] and trade_proposal.get("action") in ("BUY", "SELL"):
         veto_record = _build_trade_record(
             symbol=symbol,

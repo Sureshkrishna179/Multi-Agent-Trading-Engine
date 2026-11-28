@@ -15,6 +15,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
+from typing import cast
 import pandas as pd
 
 
@@ -74,7 +75,7 @@ def classify_market_regime(
     # ── ATR spike detection (breakout/volatile) ─────────────
     atr = curr.get("atr")
     if pd.notna(atr) and len(df) > 14:
-        avg_atr = df["atr"].rolling(14).mean().iloc[-1]
+        avg_atr = cast(pd.Series, pd.Series(df["atr"]).rolling(14).mean()).iloc[-1]
         if pd.notna(avg_atr) and avg_atr > 0:
             atr_ratio = atr / avg_atr
             if atr_ratio > 2.0:

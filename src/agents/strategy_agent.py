@@ -15,8 +15,9 @@ Uses category weights for confluence scoring:
   volume=2.0x, chart_pattern=1.5x, mean_reversion=1.2x, sentiment=1.5x
 """
 
+from typing import cast
 import pandas as pd
-import ta
+import ta.trend
 from src import config
 from src.agents.strategies import (
     StrategyRegistry,
@@ -44,7 +45,10 @@ def _compute_extended_indicators(df: pd.DataFrame) -> pd.DataFrame:
     if "adx" not in df.columns:
         try:
             adx_ind = ta.trend.ADXIndicator(
-                df["high"], df["low"], df["close"], window=14
+                cast(pd.Series, df["high"]),
+                cast(pd.Series, df["low"]),
+                cast(pd.Series, df["close"]),
+                window=14,
             )
             df["adx"] = adx_ind.adx()
         except Exception:

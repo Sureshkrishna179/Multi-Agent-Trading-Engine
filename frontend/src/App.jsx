@@ -313,7 +313,7 @@ export default function App() {
         return;
       }
       applyScanResult(data, true);
-    } catch (err) {
+    } catch {
       setErrorBanner(`Backend unreachable while scanning ${sym}`);
     } finally {
       setIsScanning(false);

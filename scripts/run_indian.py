@@ -11,9 +11,6 @@ Usage:
     python scripts/run_indian.py --all        # Scan all 50 stocks
 """
 
-from src.pipeline import run_pipeline
-from src.screener import screen_universe
-from src import config
 import sys
 import argparse
 from pathlib import Path
@@ -21,6 +18,10 @@ from pathlib import Path
 root_dir = Path(__file__).resolve().parent.parent
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
+
+from src import config
+from src.screener import screen_universe
+from src.pipeline import run_pipeline
 
 
 if __name__ == "__main__":

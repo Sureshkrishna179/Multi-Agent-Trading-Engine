@@ -59,7 +59,7 @@ class RedditSource(BaseSentimentSource):
 
         return {"items": posts, "count": len(posts)}
 
-    def analyze_sentiment(self, data: dict) -> float:
+    def analyze_sentiment(self, data: dict) -> float | None:
         posts = data.get("items", [])
         if not posts:
             # Return None so the aggregator knows this source had NO data,

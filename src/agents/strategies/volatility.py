@@ -4,9 +4,10 @@ Volatility Strategies (#62–#71)
 10 strategies for profiting from volatility expansion/contraction cycles.
 """
 
+from typing import cast
 import pandas as pd
 import numpy as np
-import ta
+import ta.volatility
 from src.agents.strategies import BaseStrategy, MarketRegime
 
 
@@ -148,7 +149,13 @@ class KeltnerSqueeze(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 21 or "bb_upper" not in df.columns:
             return self._not_triggered()
-        kc = ta.volatility.KeltnerChannel(df["high"], df["low"], df["close"], window=20, window_atr=10)
+        kc = ta.volatility.KeltnerChannel(
+            cast(pd.Series, df["high"]),
+            cast(pd.Series, df["low"]),
+            cast(pd.Series, df["close"]),
+            window=20,
+            window_atr=10,
+        )
         kc_upper = kc.keltner_channel_hband().iloc[-1]
         kc_lower = kc.keltner_channel_lband().iloc[-1]
         bb_upper = df["bb_upper"].iloc[-1]

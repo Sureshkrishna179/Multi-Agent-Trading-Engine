@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ShieldCheck, ShieldAlert, CheckCircle2, Clock, Filter, Eye, ArrowRight } from 'lucide-react';
+import { Clock, ArrowRight } from 'lucide-react';
 import { formatPrice } from '../utils/formatPrice';
 
 export default function ZoneD_TradeLedger({
@@ -94,7 +94,6 @@ export default function ZoneD_TradeLedger({
             {filteredTrades.map((t) => {
               const isSelected = t.id === selectedTradeId;
               const isWin = t.status_type === "WIN";
-              const isLoss = t.status_type === "LOSS";
               const isOpen = t.status_type === "OPEN";
               const isVeto = t.status_type === "VETO";
               const targetPrice = t.exit > 0 ? t.exit : (t.tp > 0 ? t.tp : 0);

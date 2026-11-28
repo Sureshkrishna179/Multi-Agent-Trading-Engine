@@ -22,7 +22,7 @@ from src import config
 _ALERTS_LOCK = threading.Lock()
 CACHE_FILE = ".cache/volatility_alerts.json"
 VOLATILITY_THRESHOLD = 0.02  # 2% price move triggers alert
-CHECK_INTERVAL = 300         # Poll every 5 minutes (300 seconds)
+CHECK_INTERVAL = 300  # Poll every 5 minutes (300 seconds)
 
 
 def _load_alerts() -> dict:
@@ -46,7 +46,9 @@ def _save_alerts(state: dict):
         pass
 
 
-def check_volatility(symbol: str, current_price: float, market_type: str) -> Optional[dict]:
+def check_volatility(
+    symbol: str, current_price: float, market_type: str
+) -> Optional[dict]:
     """
     Compare current price to the last recorded snapshot.
     If price has moved more than VOLATILITY_THRESHOLD, return an alert.

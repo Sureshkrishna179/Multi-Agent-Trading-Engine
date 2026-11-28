@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Activity, ShieldCheck, Zap, Globe, Clock } from 'lucide-react';
+import { ShieldCheck, Clock } from 'lucide-react';
 
 export default function Header({ market, setMarket, wsConnected, mode = "PAPER" }) {
   const [timeStr, setTimeStr] = useState("");

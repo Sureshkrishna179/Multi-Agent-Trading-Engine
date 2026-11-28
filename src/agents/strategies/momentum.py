@@ -5,8 +5,11 @@ Momentum Strategies (#47–#61)
 Measures speed and strength of price moves for timing entries.
 """
 
+from typing import cast
 import pandas as pd
-import ta
+import ta.momentum
+import ta.trend
+import ta.volume
 from src.agents.strategies import BaseStrategy, MarketRegime
 
 
@@ -193,7 +196,13 @@ class StochasticOscillator(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 14:
             return self._not_triggered()
-        stoch = ta.momentum.StochasticOscillator(df["high"], df["low"], df["close"], window=14, smooth_window=3)
+        stoch = ta.momentum.StochasticOscillator(
+            cast(pd.Series, df["high"]),
+            cast(pd.Series, df["low"]),
+            cast(pd.Series, df["close"]),
+            window=14,
+            smooth_window=3,
+        )
         k = stoch.stoch()
         d = stoch.stoch_signal()
         curr_k, curr_d = k.iloc[-1], d.iloc[-1]
@@ -218,7 +227,9 @@ class StochasticRSI(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 20:
             return self._not_triggered()
-        stoch_rsi = ta.momentum.StochRSIIndicator(df["close"], window=14, smooth1=3, smooth2=3)
+        stoch_rsi = ta.momentum.StochRSIIndicator(
+            cast(pd.Series, df["close"]), window=14, smooth1=3, smooth2=3
+        )
         k = stoch_rsi.stochrsi_k()
         d = stoch_rsi.stochrsi_d()
         curr_k, curr_d = k.iloc[-1], d.iloc[-1]
@@ -242,7 +253,12 @@ class WilliamsR(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 14:
             return self._not_triggered()
-        wr = ta.momentum.WilliamsRIndicator(df["high"], df["low"], df["close"], lbp=14)
+        wr = ta.momentum.WilliamsRIndicator(
+            cast(pd.Series, df["high"]),
+            cast(pd.Series, df["low"]),
+            cast(pd.Series, df["close"]),
+            lbp=14,
+        )
         val = wr.williams_r().iloc[-1]
         if pd.isna(val):
             return self._not_triggered()
@@ -265,7 +281,12 @@ class CCIStrategy(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 20:
             return self._not_triggered()
-        cci = ta.trend.CCIIndicator(df["high"], df["low"], df["close"], window=20)
+        cci = ta.trend.CCIIndicator(
+            cast(pd.Series, df["high"]),
+            cast(pd.Series, df["low"]),
+            cast(pd.Series, df["close"]),
+            window=20,
+        )
         val = cci.cci().iloc[-1]
         if pd.isna(val):
             return self._not_triggered()
@@ -288,7 +309,7 @@ class RateOfChange(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 12:
             return self._not_triggered()
-        roc = ta.momentum.ROCIndicator(df["close"], window=12)
+        roc = ta.momentum.ROCIndicator(cast(pd.Series, df["close"]), window=12)
         val = roc.roc().iloc[-1]
         if pd.isna(val):
             return self._not_triggered()
@@ -311,7 +332,13 @@ class MoneyFlowIndex(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 14 or "volume" not in df.columns:
             return self._not_triggered()
-        mfi = ta.volume.MFIIndicator(df["high"], df["low"], df["close"], df["volume"], window=14)
+        mfi = ta.volume.MFIIndicator(
+            cast(pd.Series, df["high"]),
+            cast(pd.Series, df["low"]),
+            cast(pd.Series, df["close"]),
+            cast(pd.Series, df["volume"]),
+            window=14,
+        )
         val = mfi.money_flow_index().iloc[-1]
         if pd.isna(val):
             return self._not_triggered()
@@ -334,7 +361,12 @@ class AwesomeOscillator(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 34:
             return self._not_triggered()
-        ao = ta.momentum.AwesomeOscillatorIndicator(df["high"], df["low"], window1=5, window2=34)
+        ao = ta.momentum.AwesomeOscillatorIndicator(
+            cast(pd.Series, df["high"]),
+            cast(pd.Series, df["low"]),
+            window1=5,
+            window2=34,
+        )
         ao_val = ao.awesome_oscillator()
         curr, prev = ao_val.iloc[-1], ao_val.iloc[-2]
         if pd.notna(curr) and pd.notna(prev):
@@ -357,7 +389,9 @@ class TrueStrengthIndex(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 30:
             return self._not_triggered()
-        tsi = ta.momentum.TSIIndicator(df["close"], window_slow=25, window_fast=13)
+        tsi = ta.momentum.TSIIndicator(
+            cast(pd.Series, df["close"]), window_slow=25, window_fast=13
+        )
         tsi_val = tsi.tsi()
         curr, prev = tsi_val.iloc[-1], tsi_val.iloc[-2]
         if pd.notna(curr) and pd.notna(prev):

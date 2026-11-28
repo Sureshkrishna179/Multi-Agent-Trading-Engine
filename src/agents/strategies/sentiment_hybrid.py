@@ -4,6 +4,7 @@ Sentiment & Hybrid Strategies (#102–#111)
 10 strategies combining news/macro sentiment with technical signals.
 """
 
+from typing import cast
 import pandas as pd
 from src.agents.strategies import BaseStrategy, MarketRegime
 
@@ -206,7 +207,10 @@ class NewsCatalystMomentum(BaseStrategy):
         score = sentiment_data.get("sentiment_score", 50)
         headlines = sentiment_data.get("headlines_analyzed", 0)
         curr = df.iloc[-1]
-        avg_vol = df["volume"].iloc[-20:].mean() if len(df) >= 20 else df["volume"].mean()
+        vol_series = cast(pd.Series, df["volume"])
+        avg_vol = float(
+            vol_series.iloc[-20:].mean() if len(df) >= 20 else vol_series.mean()
+        )
 
         if pd.isna(avg_vol) or avg_vol <= 0:
             return self._not_triggered()

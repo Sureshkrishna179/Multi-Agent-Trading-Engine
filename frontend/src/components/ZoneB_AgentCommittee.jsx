@@ -1,8 +1,5 @@
 import React from 'react';
-import { 
-  ShieldCheck, ShieldAlert, Cpu, Sparkles, Scale, 
-  Brain, Bot, Activity, CheckCircle2, AlertTriangle, Layers
-} from 'lucide-react';
+import { ShieldCheck, ShieldAlert } from 'lucide-react';
 
 export default function ZoneB_AgentCommittee({ committeeData = {} }) {
   const consensus = committeeData.consensus || { score: 0.81, action: "STRONG BUY", strength: "VERY STRONG" };
@@ -21,11 +18,10 @@ export default function ZoneB_AgentCommittee({ committeeData = {} }) {
   return (
     <div className="bg-[#0b0c16] border border-[#1a1c2e] rounded-xl p-3.5 shadow-2xl flex flex-col justify-between h-full space-y-3">
       {/* ── MASTER CARD: Consensus & Risk Guardian ── */}
-      <div className={`rounded-xl p-3.5 border transition-all ${
-        isApproved
-          ? 'bg-gradient-to-br from-[#0c1f17] via-[#091510] to-[#0b0c16] border-emerald-500/50 shadow-[0_0_15px_#10b98122]'
-          : 'bg-gradient-to-br from-[#260e14] via-[#1a0a0e] to-[#0b0c16] border-rose-500/50 shadow-[0_0_15px_#f43f5e22]'
-      }`}>
+      <div className={`rounded-xl p-3.5 border transition-all ${isApproved
+        ? 'bg-gradient-to-br from-[#0c1f17] via-[#091510] to-[#0b0c16] border-emerald-500/50 shadow-[0_0_15px_#10b98122]'
+        : 'bg-gradient-to-br from-[#260e14] via-[#1a0a0e] to-[#0b0c16] border-rose-500/50 shadow-[0_0_15px_#f43f5e22]'
+        }`}>
         <div className="flex items-center justify-between mb-2">
           <div className="flex items-center space-x-2">
             <span className="font-mono text-[10px] uppercase tracking-widest text-gray-400 font-semibold">
@@ -48,9 +44,8 @@ export default function ZoneB_AgentCommittee({ committeeData = {} }) {
         </div>
 
         <div className="flex items-baseline justify-between">
-          <div className={`font-mono text-xl font-black tracking-wider ${
-            isBuy ? 'text-emerald-400' : isSell ? 'text-rose-400' : 'text-gray-300'
-          }`}>
+          <div className={`font-mono text-xl font-black tracking-wider ${isBuy ? 'text-emerald-400' : isSell ? 'text-rose-400' : 'text-gray-300'
+            }`}>
             {consensus.action}
           </div>
           <div className="font-mono text-xs text-gray-400">

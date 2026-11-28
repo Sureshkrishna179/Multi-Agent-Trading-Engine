@@ -4,8 +4,9 @@ Volume-Based Strategies (#72–#81)
 10 strategies that confirm moves with institutional money flow.
 """
 
+from typing import cast
 import pandas as pd
-import ta
+import ta.volume
 from src.agents.strategies import BaseStrategy, MarketRegime
 
 
@@ -55,10 +56,12 @@ class OBVTrend(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 20 or "volume" not in df.columns:
             return self._not_triggered()
-        obv = ta.volume.OnBalanceVolumeIndicator(df["close"], df["volume"]).on_balance_volume()
-        obv_sma = obv.rolling(20).mean()
+        obv = ta.volume.OnBalanceVolumeIndicator(
+            cast(pd.Series, df["close"]), cast(pd.Series, df["volume"])
+        ).on_balance_volume()
+        obv_sma = cast(pd.Series, obv.rolling(20).mean())
         curr_obv, curr_sma = obv.iloc[-1], obv_sma.iloc[-1]
-        prev_obv, _prev_sma = obv.iloc[-5], obv_sma.iloc[-5]  # noqa: F841
+        prev_obv, _ = obv.iloc[-5], obv_sma.iloc[-5]
 
         if pd.notna(curr_obv) and pd.notna(curr_sma):
             if curr_obv > curr_sma and curr_obv > prev_obv:
@@ -80,7 +83,9 @@ class OBVDivergence(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 20 or "volume" not in df.columns:
             return self._not_triggered()
-        obv = ta.volume.OnBalanceVolumeIndicator(df["close"], df["volume"]).on_balance_volume()
+        obv = ta.volume.OnBalanceVolumeIndicator(
+            cast(pd.Series, df["close"]), cast(pd.Series, df["volume"])
+        ).on_balance_volume()
         close = df["close"]
 
         recent_price = close.iloc[-10:].mean()
@@ -171,8 +176,13 @@ class AccDistLine(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 20 or "volume" not in df.columns:
             return self._not_triggered()
-        ad = ta.volume.AccDistIndexIndicator(df["high"], df["low"], df["close"], df["volume"]).acc_dist_index()
-        ad_sma = ad.rolling(20).mean()
+        ad = ta.volume.AccDistIndexIndicator(
+            cast(pd.Series, df["high"]),
+            cast(pd.Series, df["low"]),
+            cast(pd.Series, df["close"]),
+            cast(pd.Series, df["volume"]),
+        ).acc_dist_index()
+        ad_sma = cast(pd.Series, ad.rolling(20).mean())
         curr_ad, curr_sma = ad.iloc[-1], ad_sma.iloc[-1]
 
         if pd.notna(curr_ad) and pd.notna(curr_sma):
@@ -195,7 +205,13 @@ class ChaikinMoneyFlow(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 21 or "volume" not in df.columns:
             return self._not_triggered()
-        cmf = ta.volume.ChaikinMoneyFlowIndicator(df["high"], df["low"], df["close"], df["volume"], window=20)
+        cmf = ta.volume.ChaikinMoneyFlowIndicator(
+            cast(pd.Series, df["high"]),
+            cast(pd.Series, df["low"]),
+            cast(pd.Series, df["close"]),
+            cast(pd.Series, df["volume"]),
+            window=20,
+        )
         val = cmf.chaikin_money_flow().iloc[-1]
         if pd.notna(val):
             if val > 0.1:
@@ -217,7 +233,9 @@ class ForceIndex(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 14 or "volume" not in df.columns:
             return self._not_triggered()
-        fi = ta.volume.ForceIndexIndicator(df["close"], df["volume"], window=13)
+        fi = ta.volume.ForceIndexIndicator(
+            cast(pd.Series, df["close"]), cast(pd.Series, df["volume"]), window=13
+        )
         val = fi.force_index()
         curr, prev = val.iloc[-1], val.iloc[-2]
         if pd.notna(curr) and pd.notna(prev):

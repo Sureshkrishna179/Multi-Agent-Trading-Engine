@@ -489,16 +489,6 @@ def render_signal_banner(
 
 
 def render_agent_panel(agent_votes: dict, ml_health: dict):
-    _agent_icons = {  # noqa: F841
-        "agent_1_technical": ("01", "Technical Observer"),
-        "agent_2_sentiment": ("02", "Sentiment Analyst"),
-        "agent_3_strategy": ("03", "Strategy Engine"),
-        "agent_5_fundamental": ("05", "Fundamental Analyst"),
-        "agent_6_debate": ("06", "Bull vs Bear Judge"),
-        "agent_7_ml": ("07", "ML Brain (XGBoost)"),
-        "agent_8_optimizer": ("08", "Alpha Optimizer"),
-    }
-
     rows_html = ""
     for agent_id, vote in agent_votes.items():
         signal = vote.get("signal", 0)

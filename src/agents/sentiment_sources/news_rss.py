@@ -26,8 +26,30 @@ except ImportError:
 from src.agents.sentiment_sources import BaseSentimentSource, SentimentSourceRegistry
 from src import config
 
-POSITIVE_WORDS = {"surge", "jump", "rally", "buy", "growth", "profit", "bull", "high", "upgrade", "outperform"}
-NEGATIVE_WORDS = {"crash", "plunge", "sell", "loss", "bear", "low", "downgrade", "underperform", "scam", "hack"}
+POSITIVE_WORDS = {
+    "surge",
+    "jump",
+    "rally",
+    "buy",
+    "growth",
+    "profit",
+    "bull",
+    "high",
+    "upgrade",
+    "outperform",
+}
+NEGATIVE_WORDS = {
+    "crash",
+    "plunge",
+    "sell",
+    "loss",
+    "bear",
+    "low",
+    "downgrade",
+    "underperform",
+    "scam",
+    "hack",
+}
 
 
 def _fetch_rss_body(url: str, timeout: float = 4.0) -> str | None:

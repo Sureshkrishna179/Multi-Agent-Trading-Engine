@@ -20,16 +20,21 @@ import pandas as pd
 import numpy as np
 
 try:
-    import ta
+    import ta.momentum
+    import ta.trend
+    import ta.volatility
     import xgboost as xgb
     ML_AVAILABLE = True
 except ImportError:
+    ta = None
+    xgb = None
     ML_AVAILABLE = False
 
 try:
     import joblib
     JOBLIB_AVAILABLE = True
 except ImportError:
+    joblib = None
     JOBLIB_AVAILABLE = False
 
 CACHE_DIR = ".cache/ml"
@@ -90,7 +95,7 @@ def extract_features(df: pd.DataFrame) -> pd.DataFrame:
     Enhanced feature engineering with 15 features.
     Uses the 'ta' library for robust indicator calculation.
     """
-    if df is None or len(df) < 50:
+    if df is None or len(df) < 50 or ta is None:
         return df
 
     df_feat = df.copy()
@@ -154,7 +159,7 @@ def _load_pretrained_model(symbol: str):
     2. Universal fallback model (.models/universal_model.joblib)
     Returns (model, model_name) or (None, None) if not found.
     """
-    if not JOBLIB_AVAILABLE:
+    if not JOBLIB_AVAILABLE or joblib is None:
         return None, None
 
     # Try symbol-specific model first
@@ -189,7 +194,7 @@ def analyze(df: pd.DataFrame, symbol: str, force_retrain: bool = False) -> dict:
     """
     print(f"\n🧠 Agent 7: Running Machine Learning (XGBoost) for {symbol}...")
 
-    if not ML_AVAILABLE:
+    if not ML_AVAILABLE or xgb is None:
         print("   ⚠️ ML libraries (xgboost, scikit-learn, ta) not installed. Skipping.")
         return {"action": "HOLD", "confidence": 0.0, "error": "Libraries not installed"}
 
@@ -217,11 +222,14 @@ def analyze(df: pd.DataFrame, symbol: str, force_retrain: bool = False) -> dict:
 
     # ── Step 3: Try Pre-trained Model (Instant Inference) ──
     model, model_name = _load_pretrained_model(symbol)
+    prob_bear = 0.5
+    prob_bull = 0.5
+    inference_mode = "Unknown"
 
     if model is not None:
         try:
             prob = model.predict_proba(X_latest)[0]
-            prob_bear, prob_bull = prob[0], prob[1]
+            prob_bear, prob_bull = float(prob[0]), float(prob[1])
             inference_mode = f"⚡ INSTANT ({model_name})"
         except Exception as e:
             print(f"   ⚠️ Pre-trained model inference failed: {e}")
@@ -249,7 +257,7 @@ def analyze(df: pd.DataFrame, symbol: str, force_retrain: bool = False) -> dict:
         try:
             model.fit(X, y)
             prob = model.predict_proba(X_latest)[0]
-            prob_bear, prob_bull = prob[0], prob[1]
+            prob_bear, prob_bull = float(prob[0]), float(prob[1])
             inference_mode = "🔧 On-The-Fly Training"
         except Exception as e:
             print(f"   ❌ ML Training Error: {e}")

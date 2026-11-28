@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   sync-to-hub:
     runs-on: ubuntu-latest
@@ -24,13 +27,13 @@ jobs:
             echo "::error::HF_TOKEN secret is not set. Please add it to your GitHub repository secrets."
             exit 1
           fi
-          
+
           # Default to Sureshkrishna179/Multi-Agent-Trading-Engine if HF_SPACE secret is not specified
           TARGET_SPACE="${HF_SPACE:-Sureshkrishna179/Multi-Agent-Trading-Engine}"
           echo "Syncing code to Hugging Face Space: $TARGET_SPACE"
-          
+
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          
-          # Push to Hugging Face Space repository using HF_TOKEN
-          git push --force https://oauth2:$HF_TOKEN@huggingface.co/spaces/$TARGET_SPACE main
+
+          # Push HEAD cleanly to Hugging Face Space main branch
+          git push --force "https://oauth2:${HF_TOKEN}@huggingface.co/spaces/${TARGET_SPACE}" HEAD:main

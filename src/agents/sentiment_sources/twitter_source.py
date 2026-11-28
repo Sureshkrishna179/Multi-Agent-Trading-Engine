@@ -46,16 +46,16 @@ class TwitterSource(BaseSentimentSource):
         tweets = []
         try:
             result = scraper.get_tweets(query, mode="term", number=15)
-            if result and "tweets" in result:
+            if isinstance(result, dict) and "tweets" in result:
                 for tweet in result["tweets"]:
-                    if "text" in tweet:
+                    if isinstance(tweet, dict) and "text" in tweet:
                         tweets.append(tweet["text"])
         except Exception as e:
             print(f"Twitter Scraper Error: {e}")
 
         return {"items": tweets, "count": len(tweets)}
 
-    def analyze_sentiment(self, data: dict) -> float:
+    def analyze_sentiment(self, data: dict) -> float | None:
         tweets = data.get("items", [])
         if not tweets:
             # Return None so the aggregator knows this source had NO data,

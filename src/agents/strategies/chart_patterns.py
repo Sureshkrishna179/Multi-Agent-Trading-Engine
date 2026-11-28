@@ -112,9 +112,9 @@ class DoubleTop(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 30:
             return self._not_triggered()
-        highs = df["high"]
+        highs = pd.Series(df["high"])
         maxima = _local_maxima(highs, order=5)
-        peaks = highs[maxima].tail(2)
+        peaks = pd.Series(highs[maxima]).tail(2)
 
         if len(peaks) >= 2:
             p1, p2 = peaks.iloc[-2], peaks.iloc[-1]
@@ -127,9 +127,10 @@ class DoubleTop(BaseStrategy):
                 )
                 if df["close"].iloc[-1] < neckline:
                     return self._triggered(
-                        "SELL", 0.8, f"Double Top — peaks at ~{
-                            p1:.2f}, neckline broken at {
-                            neckline:.2f}")
+                        "SELL",
+                        0.8,
+                        f"Double Top — peaks at ~{p1:.2f}, neckline broken at {neckline:.2f}",
+                    )
         return self._not_triggered()
 
 
@@ -145,9 +146,9 @@ class DoubleBottom(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 30:
             return self._not_triggered()
-        lows = df["low"]
+        lows = pd.Series(df["low"])
         minima = _local_minima(lows, order=5)
-        troughs = lows[minima].tail(2)
+        troughs = pd.Series(lows[minima]).tail(2)
 
         if len(troughs) >= 2:
             t1, t2 = troughs.iloc[-2], troughs.iloc[-1]
@@ -156,9 +157,10 @@ class DoubleBottom(BaseStrategy):
                 neckline = df["high"].iloc[-15:].max()
                 if df["close"].iloc[-1] > neckline:
                     return self._triggered(
-                        "BUY", 0.8, f"Double Bottom — troughs at ~{
-                            t1:.2f}, neckline broken at {
-                            neckline:.2f}")
+                        "BUY",
+                        0.8,
+                        f"Double Bottom — troughs at ~{t1:.2f}, neckline broken at {neckline:.2f}",
+                    )
         return self._not_triggered()
 
 
@@ -174,9 +176,9 @@ class HeadAndShoulders(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 40:
             return self._not_triggered()
-        highs = df["high"]
+        highs = pd.Series(df["high"])
         maxima = _local_maxima(highs, order=5)
-        peaks = highs[maxima].tail(3)
+        peaks = pd.Series(highs[maxima]).tail(3)
 
         if len(peaks) >= 3:
             ls, head, rs = peaks.iloc[-3], peaks.iloc[-2], peaks.iloc[-1]
@@ -185,9 +187,10 @@ class HeadAndShoulders(BaseStrategy):
                 neckline = df["low"].iloc[-20:].quantile(0.25)
                 if df["close"].iloc[-1] < neckline:
                     return self._triggered(
-                        "SELL", 0.85, f"Head & Shoulders — head={
-                            head:.2f}, shoulders=~{
-                            ls:.2f}, neckline broken")
+                        "SELL",
+                        0.85,
+                        f"Head & Shoulders — head={head:.2f}, shoulders=~{ls:.2f}, neckline broken",
+                    )
         return self._not_triggered()
 
 
@@ -203,9 +206,9 @@ class InverseHeadAndShoulders(BaseStrategy):
     def evaluate(self, df, sentiment_data=None):
         if len(df) < 40:
             return self._not_triggered()
-        lows = df["low"]
+        lows = pd.Series(df["low"])
         minima = _local_minima(lows, order=5)
-        troughs = lows[minima].tail(3)
+        troughs = pd.Series(lows[minima]).tail(3)
 
         if len(troughs) >= 3:
             ls, head, rs = troughs.iloc[-3], troughs.iloc[-2], troughs.iloc[-1]
