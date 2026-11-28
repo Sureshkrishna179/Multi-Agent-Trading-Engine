@@ -1,3 +1,13 @@
+---
+title: Multi Agent Trading Engine
+emoji: ⬡
+colorFrom: purple
+colorTo: indigo
+sdk: docker
+app_port: 8000
+pinned: false
+---
+
 # ⬡ Multi-Agent Autonomous Quantitative Trading Engine
 
 An institutional-grade algorithmic trading platform for **Indian Equities (NSE/BSE)** and **Global Cryptocurrency Markets**, powered by an asynchronous **8-Agent Directed Acyclic Graph (DAG)**, Machine Learning (**XGBoost**), and Generative AI (**Google Gemini**).

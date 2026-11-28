@@ -20,7 +20,11 @@ _OPT_LOCK = threading.Lock()
 
 
 def _cache_file(market_type: str) -> str:
-    clean_market = "indian" if market_type == "indian" else ("crypto" if market_type == "crypto" else "default")
+    clean_market = (
+        "indian"
+        if market_type == "indian"
+        else ("crypto" if market_type == "crypto" else "default")
+    )
     return os.path.join(CACHE_DIR, f"optimizer_cache_{clean_market}.json")
 
 
@@ -80,6 +84,7 @@ def prune_strategies(
 
         # Ensure all strategy modules are registered and compute indicators on a clean copy
         from src.agents import strategy_agent  # noqa: F401
+
         enriched_df = technical_agent.compute_indicators(df.copy())
 
         # Instantiate ALL registered strategies directly so previously pruned strategies can recover
@@ -94,7 +99,7 @@ def prune_strategies(
         test_start = len(enriched_df) - lookback - 1
 
         for i in range(test_start, len(enriched_df) - 1):
-            window_df = enriched_df.iloc[:i + 1]
+            window_df = enriched_df.iloc[: i + 1]
             current_price = window_df.iloc[-1]["close"]
             next_price = enriched_df.iloc[i + 1]["close"]
             actual_move = 1 if next_price > current_price else -1
@@ -129,5 +134,7 @@ def prune_strategies(
 
         _save_cache({"blacklist": blacklist, "result": result}, market_type=market_type)
 
-        print(f"   ✅ Optimizer Complete: Pruned {len(blacklist)} unprofitable strategies.")
+        print(
+            f"   ✅ Optimizer Complete: Pruned {len(blacklist)} unprofitable strategies."
+        )
         return result
