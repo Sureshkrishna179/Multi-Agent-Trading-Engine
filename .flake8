@@ -11,8 +11,10 @@ exclude =
     .cache,
     .models
 per-file-ignores =
+    app.py:E402
     daemon.py:E402
     scripts/*:E402
     src/api_server.py:E402
     src/interfaces/*:E402
     src/morning_scanner.py:E402
+    tests/*:E501

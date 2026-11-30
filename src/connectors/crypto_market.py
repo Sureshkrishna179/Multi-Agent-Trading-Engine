@@ -8,12 +8,11 @@ using the CCXT library, which provides a unified API across 100+ exchanges
 
 import threading
 import time
+from datetime import UTC, datetime
 from typing import Any
 
 import ccxt
 import pandas as pd
-
-from src import config
 
 _EXCHANGE_CACHE: dict[str, ccxt.Exchange] = {}
 _EXCHANGE_FAILURES: dict[str, float] = {}
@@ -44,16 +43,8 @@ def _get_exchange(exchange_name: str = "kucoin") -> ccxt.Exchange:
         attr_name = ccxt_attr_map.get(key, "kucoin")
         exchange_class = getattr(ccxt, attr_name, None) or ccxt.kucoin
 
-        api_key = ""
-        api_secret = ""
-        if key == "binance":
-            api_key = config.BINANCE_API_KEY
-            api_secret = config.BINANCE_API_SECRET
-
+        # Public read-only market data only — never attach private trading keys here
         exchange_config: dict[str, Any] = {"enableRateLimit": True, "timeout": 5000}
-        if api_key and api_secret:
-            exchange_config["apiKey"] = api_key
-            exchange_config["secret"] = api_secret
 
         instance = exchange_class(exchange_config)  # type: ignore[arg-type]
         instance.load_markets()
@@ -95,6 +86,7 @@ def fetch_ohlcv(
                 df = pd.DataFrame(raw, columns=["timestamp", "open", "high", "low", "close", "volume"])
                 df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
                 df.set_index("timestamp", inplace=True)
+                df.attrs["fetched_at_utc"] = datetime.now(UTC)
                 return df
         except Exception as e:
             _mark_exchange_failure(ex_name, e)

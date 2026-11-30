@@ -1,7 +1,9 @@
 {
   "include": [
+    "app.py",
     "src",
     "scripts",
+    "tests",
     "daemon.py"
   ],
   "exclude": [

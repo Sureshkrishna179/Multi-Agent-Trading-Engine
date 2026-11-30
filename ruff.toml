@@ -27,9 +27,11 @@ ignore = [
     "S314",    # RSS XML parsing
     "UP015",   # Explicit "r" mode readability
     "PLC0415", # Intentional lazy imports to keep startup fast and avoid circular imports
+    "PLW0603", # Thread-locked singleton state initialization
 ]
 
 [lint.per-file-ignores]
+"app.py" = ["E402"]
 "daemon.py" = ["E402"]
 "scripts/*" = ["E402"]
 "src/api_server.py" = ["E402"]
@@ -37,3 +39,4 @@ ignore = [
 "src/morning_scanner.py" = ["E402"]
 "src/agents/strategies/*" = ["RUF012", "E501"]
 "src/agents/sentiment_sources/*" = ["RUF012"]
+"tests/*" = ["E501"]

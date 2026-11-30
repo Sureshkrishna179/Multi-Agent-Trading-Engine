@@ -1,0 +1,219 @@
+"""
+Dual Market Scheduler (APScheduler — Asia/Kolkata)
+===================================================
+- Indian Equities (NSE): Mon-Fri at 09:30, 11:30, 13:30, and 15:00 IST
+- Crypto (Binance/CCXT): 24/7 on configurable interval (default 30 min)
+- Daily Telegram Summary: 15:45 IST
+
+Concurrency & Fail-Closed Guarantees:
+  - max_instances=1, coalesce=True, and a shared threading.Lock prevent overlap.
+  - Always re-reads bot_state.is_paused before scanning.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from datetime import UTC, datetime
+from typing import Any
+
+import pytz
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
+
+from src import config
+from src.database import DatabaseClient, get_db
+from src.notifier import TelegramNotifier, get_notifier
+from src.pipeline import run_guarded_pipeline
+from src.screener import screen_universe
+from src.security_audit import get_last_audit_report, redact_secrets
+
+logger = logging.getLogger(__name__)
+IST = pytz.timezone("Asia/Kolkata")
+
+_SCAN_LOCK = threading.Lock()
+_SCHEDULER_LOCK = threading.Lock()
+_SCHEDULER: BackgroundScheduler | None = None
+
+
+def _run_market_cycle(
+    market_key: str,
+    db: DatabaseClient | None = None,
+    notifier: TelegramNotifier | None = None,
+) -> dict[str, Any]:
+    """Execute one non-overlapping market scan & guarded execution cycle."""
+    active_db = db or get_db()
+    active_notifier = notifier or get_notifier()
+
+    if not _SCAN_LOCK.acquire(blocking=False):
+        return {"skipped": True, "reason": "Previous scan cycle still running."}
+
+    try:
+        bot_state = active_db.get_bot_state()
+        if not bot_state.get("db_healthy", True) or bot_state.get("is_paused", False):
+            reason = bot_state.get("pause_reason") or "Bot is paused."
+            return {"skipped": True, "reason": reason}
+
+        screen_market = "indian" if market_key == "NSE" else "crypto"
+        run_field = "last_stock_run" if market_key == "NSE" else "last_crypto_run"
+
+        picks = screen_universe(screen_market, top_n=config.SCREENER_TOP_N)
+        executed = 0
+        evaluated = 0
+
+        for pick in picks:
+            latest_state = active_db.get_bot_state()
+            if latest_state.get("is_paused", False) or not latest_state.get("db_healthy", True):
+                break
+
+            symbol = str(pick["symbol"])
+            evaluated += 1
+            res = run_guarded_pipeline(
+                symbol=symbol,
+                market_type=screen_market,
+                df=pick.get("df"),
+                current_price=pick.get("latest_price"),
+                db=active_db,
+                notifier=active_notifier,
+            )
+            if res.get("execution", {}).get("executed"):
+                executed += 1
+
+        try:
+            active_db.update_bot_state({run_field: datetime.now(UTC).isoformat()})
+        except Exception as exc:
+            logger.warning("Failed updating %s timestamp: %s", run_field, redact_secrets(str(exc)))
+
+        return {
+            "skipped": False,
+            "market": market_key,
+            "evaluated": evaluated,
+            "executed": executed,
+        }
+    except Exception as exc:
+        clean_err = redact_secrets(str(exc))
+        err_count = active_db.increment_consecutive_errors(clean_err)
+        active_db.insert_audit_log(
+            event_type="API_ERROR",
+            severity="CRITICAL",
+            symbol=None,
+            details={"market": market_key, "error": clean_err, "consecutive_errors": err_count},
+        )
+        active_notifier.notify_critical_alert(f"{market_key} Scheduler Error", None, clean_err)
+        return {"skipped": False, "market": market_key, "error": clean_err}
+    finally:
+        _SCAN_LOCK.release()
+
+
+def run_stock_scan_cycle(
+    db: DatabaseClient | None = None,
+    notifier: TelegramNotifier | None = None,
+) -> dict[str, Any]:
+    """Run one Indian NSE watchlist scan cycle."""
+    return _run_market_cycle("NSE", db=db, notifier=notifier)
+
+
+def run_crypto_scan_cycle(
+    db: DatabaseClient | None = None,
+    notifier: TelegramNotifier | None = None,
+) -> dict[str, Any]:
+    """Run one 24/7 Crypto watchlist scan cycle."""
+    return _run_market_cycle("CRYPTO", db=db, notifier=notifier)
+
+
+def run_daily_summary_job(
+    db: DatabaseClient | None = None,
+    notifier: TelegramNotifier | None = None,
+) -> bool:
+    """Send the daily 15:45 IST summary report to Telegram."""
+    active_db = db or get_db()
+    active_notifier = notifier or get_notifier()
+    state = active_db.get_bot_state()
+    open_positions = active_db.get_open_positions() if state.get("db_healthy", False) else []
+    rejected_count = active_db.count_rejections_today() if state.get("db_healthy", False) else 0
+    audit_status = str(get_last_audit_report().get("status", "UNKNOWN"))
+
+    return active_notifier.send_daily_summary(
+        open_positions=open_positions,
+        daily_pnl=float(state.get("daily_pnl", 0.0)),
+        rejected_count=rejected_count,
+        audit_status=audit_status,
+    )
+
+
+def start_scheduler() -> BackgroundScheduler:
+    """Initialize and start the singleton BackgroundScheduler (Asia/Kolkata)."""
+    global _SCHEDULER
+    with _SCHEDULER_LOCK:
+        if _SCHEDULER is not None and _SCHEDULER.running:
+            return _SCHEDULER
+
+        scheduler = BackgroundScheduler(timezone=IST)
+
+        # Indian Stocks (NSE): Mon-Fri at 09:30, 11:30, 13:30 IST
+        scheduler.add_job(
+            run_stock_scan_cycle,
+            trigger=CronTrigger(day_of_week="mon-fri", hour="9,11,13", minute="30", timezone=IST),
+            id="nse_scan_30m_slots",
+            max_instances=1,
+            coalesce=True,
+            replace_existing=True,
+        )
+        # Indian Stocks (NSE): Mon-Fri at 15:00 IST
+        scheduler.add_job(
+            run_stock_scan_cycle,
+            trigger=CronTrigger(day_of_week="mon-fri", hour="15", minute="0", timezone=IST),
+            id="nse_scan_1500_slot",
+            max_instances=1,
+            coalesce=True,
+            replace_existing=True,
+        )
+        # Crypto (Binance): 24/7 configurable interval
+        scheduler.add_job(
+            run_crypto_scan_cycle,
+            trigger=IntervalTrigger(minutes=max(1, config.CRYPTO_SCAN_INTERVAL_MIN), timezone=IST),
+            id="crypto_scan_interval",
+            max_instances=1,
+            coalesce=True,
+            replace_existing=True,
+        )
+        # Daily Summary at 15:45 IST
+        scheduler.add_job(
+            run_daily_summary_job,
+            trigger=CronTrigger(hour=15, minute=45, timezone=IST),
+            id="daily_telegram_summary",
+            max_instances=1,
+            coalesce=True,
+            replace_existing=True,
+        )
+
+        scheduler.start()
+        _SCHEDULER = scheduler
+        logger.info("BackgroundScheduler started in Asia/Kolkata timezone.")
+        return scheduler
+
+
+def stop_scheduler() -> None:
+    """Gracefully shut down the active BackgroundScheduler if running."""
+    global _SCHEDULER
+    with _SCHEDULER_LOCK:
+        if _SCHEDULER is not None:
+            if _SCHEDULER.running:
+                _SCHEDULER.shutdown(wait=False)
+            _SCHEDULER = None
+
+
+def get_scheduler_status() -> dict[str, Any]:
+    """Return running state and registered job next-run timestamps."""
+    with _SCHEDULER_LOCK:
+        if _SCHEDULER is None or not _SCHEDULER.running:
+            return {"running": False, "jobs": []}
+        jobs = [
+            {
+                "id": job.id,
+                "next_run_time": str(job.next_run_time) if job.next_run_time else "N/A",
+            }
+            for job in _SCHEDULER.get_jobs()
+        ]
+        return {"running": True, "jobs": jobs}

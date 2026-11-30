@@ -1,28 +1,27 @@
 """
-Multi-Agent Trading Bot — Async DAG Execution Pipeline
-======================================================
-Production-grade pipeline using concurrent execution.
+Multi-Agent Trading Bot — Fail-Closed Guarded DAG Pipeline
+==========================================================
+Strict privilege separation & execution flow:
+  AI Agent Proposal -> Schema & Data Validator ->
+  Deterministic Risk & Circuit-Breaker Guard -> Idempotency Check ->
+  Execution Engine (Paper/Live) -> Immutable Audit Log.
 
-Architecture (Directed Acyclic Graph):
-                    ┌─ Agent 1 (Technical)  ─┐
-                    ├─ Agent 2 (Sentiment)   ─┤
-  Fetch Data ──────>├─ Agent 5 (Fundamental) ─├──> Agent 3 ─> Agent 6 ─> Consensus ─> Agent 4
-                    ├─ Agent 7 (ML Brain)    ─┤
-                    └─ Agent 8 (Optimizer)   ─┘
-                         PARALLEL LAYER              SEQUENTIAL LAYER
-
-Speed: ~3x faster than sequential execution.
+On ANY ambiguity, stale quote, malformed proposal, or exception, execution
+aborts fail-closed (HOLD / REJECTED), logs to audit_logs, and alerts Telegram.
 """
+
+from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import UTC, datetime
+from typing import Any
 
 from src import config
 from src.agents import (
     debate_agent,
     fundamental_agent,
     ml_agent,
-    risk_executor_agent,
     sentiment_agent,
     strategy_agent,
     strategy_optimizer,
@@ -31,21 +30,34 @@ from src.agents import (
 from src.agents.agent_charter import compute_consensus
 from src.agents.ml_monitor import get_model_health, log_prediction
 from src.connectors import crypto_market, indian_market
+from src.database import DatabaseClient, get_db
+from src.execution_engine import execute_decision
+from src.notifier import TelegramNotifier, get_notifier
+from src.security_audit import redact_secrets, sanitize_exception
+from src.trade_guard import MarketSnapshot, evaluate_trade_guard
 
 
-def run_pipeline(
-    symbol: str, market_type: str, df=None, current_price: float | None = None
-) -> dict:
+def _normalize_market(market_type: str) -> str:
+    return "NSE" if market_type.lower() in ("indian", "nse") else "CRYPTO"
+
+
+def propose_trade(
+    symbol: str,
+    market_type: str,
+    df: Any = None,
+    current_price: float | None = None,
+    snapshot: MarketSnapshot | None = None,
+) -> tuple[dict[str, Any], MarketSnapshot, dict[str, Any]]:
     """
-    Execute the full 8-agent trading pipeline using DAG-based parallel execution.
+    Run the 8-agent analytical DAG and return ONLY a structured trade proposal,
+    verified MarketSnapshot, and raw agent telemetry (no DB writes or execution).
     """
     pipeline_start = time.time()
+    is_indian = market_type.lower() in ("indian", "nse")
+    market_label = _normalize_market(market_type)
 
-    # ══════════════════════════════════════════════════════════════
-    # PHASE 0: DATA INGESTION (Reuse pre-fetched data if provided)
-    # ══════════════════════════════════════════════════════════════
     if df is None:
-        if market_type == "indian":
+        if is_indian:
             df = indian_market.fetch_ohlcv(symbol, period_days=120)
             if current_price is None:
                 current_price = (
@@ -65,37 +77,45 @@ def run_pipeline(
         current_price = float(df["close"].iloc[-1])
 
     if df is None or df.empty or current_price is None or current_price <= 0:
-        raise ValueError(
-            f"Insufficient valid market data for {symbol} ({market_type})."
-        )
+        raise ValueError(f"Insufficient valid market data for {symbol} ({market_type}).")
 
-    # ══════════════════════════════════════════════════════════════
-    # PHASE 1: PARALLEL AGENT EXECUTION (Non-blocking DAG Layer)
-    # ══════════════════════════════════════════════════════════════
-    parallel_results = {}
+    fetched_at = df.attrs.get("fetched_at_utc") if hasattr(df, "attrs") else None
+    if not isinstance(fetched_at, datetime):
+        fetched_at = datetime.now(UTC)
+    prev_close = float(df["close"].iloc[-2]) if len(df) >= 2 else float(current_price)
 
-    def _run_technical():
+    verified_snapshot = snapshot or MarketSnapshot(
+        symbol=symbol,
+        price=float(current_price),
+        prev_close=prev_close,
+        timestamp_utc=fetched_at,
+    )
+
+    # Parallel DAG Layer (Agents 1, 2, 5, 7, 8)
+    parallel_results: dict[str, Any] = {}
+
+    def _run_technical() -> tuple[str, dict[str, Any]]:
         return ("agent_1_technical", technical_agent.analyze(df.copy(), symbol))
 
-    def _run_sentiment():
+    def _run_sentiment() -> tuple[str, dict[str, Any]]:
         return (
             "agent_2_sentiment",
-            sentiment_agent.analyze(symbol=symbol, market_type=market_type),
+            sentiment_agent.analyze(symbol=symbol, market_type="indian" if is_indian else "crypto"),
         )
 
-    def _run_fundamental():
+    def _run_fundamental() -> tuple[str, dict[str, Any]]:
         return (
             "agent_5_fundamental",
-            fundamental_agent.analyze(symbol=symbol, market_type=market_type),
+            fundamental_agent.analyze(symbol=symbol, market_type="indian" if is_indian else "crypto"),
         )
 
-    def _run_ml():
+    def _run_ml() -> tuple[str, dict[str, Any]]:
         return ("agent_7_ml", ml_agent.analyze(df.copy(), symbol))
 
-    def _run_optimizer():
+    def _run_optimizer() -> tuple[str, dict[str, Any]]:
         return (
             "agent_8_optimizer",
-            strategy_optimizer.prune_strategies(df.copy(), market_type=market_type),
+            strategy_optimizer.prune_strategies(df.copy(), market_type="indian" if is_indian else "crypto"),
         )
 
     task_result_keys = {
@@ -115,14 +135,13 @@ def run_pipeline(
 
     with ThreadPoolExecutor(max_workers=5, thread_name_prefix="agent") as executor:
         futures = {executor.submit(task): task.__name__ for task in parallel_tasks}
-
         for future in as_completed(futures):
             task_name = futures[future]
             try:
-                key, result = future.result()
+                key, result = future.result(timeout=25.0)
                 parallel_results[key] = result
-            except Exception as e:
-                print(f"   ❌ Parallel agent '{task_name}' failed: {e}")
+            except Exception as exc:
+                print(f"   ❌ Parallel agent '{task_name}' failed: {redact_secrets(str(exc))}")
                 result_key = task_result_keys[task_name]
                 parallel_results[result_key] = _get_fallback(task_name)
 
@@ -132,27 +151,12 @@ def run_pipeline(
     ml_result = parallel_results.get("agent_7_ml", {})
     opt_result = parallel_results.get("agent_8_optimizer", {})
 
-    # ══════════════════════════════════════════════════════════════
-    # PHASE 2: SEQUENTIAL — Agent 3 (Strategy Selection)
-    # ══════════════════════════════════════════════════════════════
+    # Sequential Layer: Agent 3 -> Agent 6 -> Mathematical Consensus
     df_enriched = technical_agent.compute_indicators(df.copy())
-    strat_result = strategy_agent.analyze(
-        tech_result, sent_result, current_price, df=df_enriched
-    )
+    strat_result = strategy_agent.analyze(tech_result, sent_result, current_price, df=df_enriched)
+    debate_result = debate_agent.debate(symbol, tech_result, sent_result, strat_result, fund_result)
 
-    # ══════════════════════════════════════════════════════════════
-    # PHASE 3: SEQUENTIAL — Agent 6 (Bull vs Bear Debate)
-    # Depends on: Agents 1, 2, 3, 5 outputs
-    # ══════════════════════════════════════════════════════════════
-    debate_result = debate_agent.debate(
-        symbol, tech_result, sent_result, strat_result, fund_result
-    )
-
-    # ══════════════════════════════════════════════════════════════
-    # PHASE 4: WEIGHTED CONSENSUS ENGINE
-    # All agents have voted. Compute the mathematical consensus.
-    # ══════════════════════════════════════════════════════════════
-    raw_results = {
+    raw_results: dict[str, Any] = {
         "symbol": symbol,
         "market_type": market_type,
         "agent_1_technical": tech_result,
@@ -163,90 +167,172 @@ def run_pipeline(
         "agent_3_strategy": strat_result,
         "agent_6_debate": debate_result,
     }
-
     consensus = compute_consensus(raw_results)
 
-    # ══════════════════════════════════════════════════════════════
-    # PHASE 5: AGENT 4 — RISK GUARDIAN (Final Gatekeeper)
-    # Has absolute VETO power over any trade.
-    # ══════════════════════════════════════════════════════════════
-    # Fallback stop-loss generator
-    # If ML/Sentiment force a BUY/SELL consensus, but Strategy agent was HOLD,
-    # Strategy agent won't provide a stop-loss. We must generate one so Risk Guardian doesn't veto.
+    action = str(consensus.get("consensus_action", "HOLD")).upper()
     stop_loss = strat_result.get("stop_loss")
     take_profit = strat_result.get("take_profit")
 
-    if not stop_loss and consensus["consensus_action"] in ["BUY", "SELL"]:
+    if not stop_loss and action in ("BUY", "SELL"):
         atr = tech_result.get("indicators", {}).get("atr_14")
         if atr and atr > 0:
-            if consensus["consensus_action"] == "BUY":
+            if action == "BUY":
                 stop_loss = config.round_price(max(1e-10, current_price - (atr * 2)))
                 take_profit = config.round_price(current_price + (atr * 4))
             else:
                 stop_loss = config.round_price(current_price + (atr * 2))
                 take_profit = config.round_price(max(1e-10, current_price - (atr * 4)))
+        elif action == "BUY":
+            stop_loss = config.round_price(current_price * 0.98)
+            take_profit = config.round_price(current_price * 1.04)
         else:
-            if consensus["consensus_action"] == "BUY":
-                stop_loss = config.round_price(current_price * 0.98)
-                take_profit = config.round_price(current_price * 1.04)
-            else:
-                stop_loss = config.round_price(current_price * 1.02)
-                take_profit = config.round_price(current_price * 0.96)
+            stop_loss = config.round_price(current_price * 1.02)
+            take_profit = config.round_price(current_price * 0.96)
+    elif action == "HOLD":
+        stop_loss = stop_loss or config.round_price(current_price * 0.98)
+        take_profit = take_profit or config.round_price(current_price * 1.04)
 
-    rr_ratio = strat_result.get("risk_reward_ratio")
-    if rr_ratio is None and stop_loss and take_profit and current_price:
-        risk_dist = abs(current_price - stop_loss)
-        reward_dist = abs(take_profit - current_price)
-        if risk_dist > 0:
-            rr_ratio = round(reward_dist / risk_dist, 2)
+    confidence = float(consensus.get("confidence", 0.0))
+    momentum_score = abs(float(consensus.get("consensus_score", 0.0)))
+    reasoning = (
+        f"Weighted Consensus: {consensus.get('strength', 'WEAK')} {action} "
+        f"(Score: {consensus.get('consensus_score', 0.0):.2f}) | "
+        f"Judge: {str(debate_result.get('judge_decision', 'N/A'))[:160]}"
+    )
 
-    consensus_proposal = {
-        "action": consensus["consensus_action"],
-        "confidence": consensus["confidence"],
+    proposal_dict: dict[str, Any] = {
+        "symbol": symbol,
+        "market": market_label,
+        "action": action,
         "entry_price": config.round_price(current_price),
-        "reasoning": (
-            f"Weighted Consensus: {consensus['strength']} "
-            f"{consensus['consensus_action']} (Score: {consensus['consensus_score']:.2f})"
-        ),
-        "stop_loss": stop_loss,
-        "take_profit": take_profit,
-        "risk_reward_ratio": rr_ratio,
-        "consensus_score": consensus["consensus_score"],
-        "consensus_action": f"{consensus['strength']} {consensus['consensus_action']}",
-        "debate": {
-            "bull": debate_result.get("bull_case", "N/A"),
-            "bear": debate_result.get("bear_case", "N/A"),
-            "judge": debate_result.get("judge_decision", "N/A"),
-            "model_used": debate_result.get("model_used"),
-        },
+        "stop_loss": config.round_price(stop_loss),
+        "take_profit": config.round_price(take_profit),
+        "confidence": max(0.0, min(1.0, confidence)),
+        "momentum_score": round(momentum_score, 4),
+        "reasoning": reasoning,
+        "risk_level": "MEDIUM" if confidence < 0.3 else "LOW",
     }
 
-    risk_result = risk_executor_agent.analyze(consensus_proposal, symbol, market_type)
-
-    # ══════════════════════════════════════════════════════════════
-    # PHASE 6: MLOPS — Log prediction for drift monitoring
-    # ══════════════════════════════════════════════════════════════
     ml_action = ml_result.get("action", "HOLD")
     if ml_action != "HOLD":
         log_prediction(symbol, ml_action, current_price)
 
-    ml_health = get_model_health()
-
-    pipeline_time = time.time() - pipeline_start
-
     raw_results["consensus"] = consensus
-    raw_results["agent_4_risk_execution"] = risk_result
-    raw_results["ml_health"] = ml_health
-    raw_results["pipeline_time_seconds"] = round(pipeline_time, 2)
-
-    print(f"   ⚡ Pipeline completed in {pipeline_time:.2f}s (Parallel DAG)")
-
-    return raw_results
+    raw_results["ml_health"] = get_model_health()
+    raw_results["pipeline_time_seconds"] = round(time.time() - pipeline_start, 2)
+    return proposal_dict, verified_snapshot, raw_results
 
 
-def _get_fallback(task_name: str) -> dict:
+def run_guarded_pipeline(
+    symbol: str,
+    market_type: str,
+    df: Any = None,
+    current_price: float | None = None,
+    snapshot: MarketSnapshot | None = None,
+    db: DatabaseClient | None = None,
+    notifier: TelegramNotifier | None = None,
+    idempotency_key: str | None = None,
+    live_client: Any = None,
+) -> dict[str, Any]:
+    """
+    Execute the complete fail-closed deterministic trading pipeline:
+      AI Proposal -> Schema/Data Validator -> TradeGuard -> Idempotency ->
+      Execution Engine -> Immutable Audit Log.
+    """
+    active_db = db or get_db()
+    active_notifier = notifier or get_notifier()
+
+    try:
+        proposal_dict, verified_snapshot, raw_results = propose_trade(
+            symbol=symbol,
+            market_type=market_type,
+            df=df,
+            current_price=current_price,
+            snapshot=snapshot,
+        )
+
+        decision = evaluate_trade_guard(
+            raw_proposal=proposal_dict,
+            snapshot=verified_snapshot,
+            db=active_db,
+            notifier=active_notifier,
+            idempotency_key=idempotency_key,
+        )
+
+        execution = execute_decision(
+            decision=decision,
+            db=active_db,
+            notifier=active_notifier,
+            live_client=live_client,
+        )
+
+        raw_results["proposal"] = proposal_dict
+        raw_results["guard_decision"] = decision.model_dump()
+        raw_results["execution"] = execution
+        raw_results["agent_4_risk_execution"] = {
+            "risk_validation": {
+                "approved": decision.approved,
+                "action": decision.action,
+                "veto_reasons": [] if decision.approved else [decision.reason],
+                "position_size": decision.quantity,
+                "entry_price": proposal_dict["entry_price"],
+                "stop_loss": proposal_dict["stop_loss"],
+                "take_profit": proposal_dict["take_profit"],
+            },
+            "execution": execution,
+        }
+        return raw_results
+
+    except Exception as exc:
+        clean_err = redact_secrets(str(exc))
+        err_trace = sanitize_exception(exc)
+        err_count = active_db.increment_consecutive_errors(clean_err)
+        active_db.insert_audit_log(
+            event_type="API_ERROR",
+            severity="CRITICAL",
+            symbol=symbol,
+            details={"error": clean_err, "consecutive_errors": err_count, "traceback": err_trace[:1000]},
+        )
+        active_notifier.notify_critical_alert(
+            f"Pipeline Fail-Closed Abort (#{err_count})",
+            symbol,
+            clean_err,
+        )
+        return {
+            "symbol": symbol,
+            "market_type": market_type,
+            "consensus": {"consensus_action": "HOLD", "consensus_score": 0.0, "confidence": 0.0, "strength": "WEAK"},
+            "execution": {"executed": False, "action": "HOLD", "reason": clean_err},
+            "agent_4_risk_execution": {
+                "risk_validation": {
+                    "approved": False,
+                    "action": "HOLD",
+                    "veto_reasons": [clean_err],
+                    "position_size": 0,
+                },
+                "execution": {"executed": False, "reason": clean_err},
+            },
+        }
+
+
+def run_pipeline(
+    symbol: str,
+    market_type: str,
+    df: Any = None,
+    current_price: float | None = None,
+) -> dict[str, Any]:
+    """Backward-compatible entrypoint routing strictly through the fail-closed guarded pipeline."""
+    return run_guarded_pipeline(
+        symbol=symbol,
+        market_type=market_type,
+        df=df,
+        current_price=current_price,
+    )
+
+
+def _get_fallback(task_name: str) -> dict[str, Any]:
     """Safe fallback values if a parallel agent crashes."""
-    fallbacks = {
+    fallbacks: dict[str, dict[str, Any]] = {
         "_run_technical": {"trend": "N/A", "technical_score": 0.0},
         "_run_sentiment": {"sentiment_score": 50, "sentiment_label": "NEUTRAL"},
         "_run_fundamental": {"recommendation": "HOLD"},

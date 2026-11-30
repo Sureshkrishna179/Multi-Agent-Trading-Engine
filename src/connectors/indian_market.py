@@ -49,6 +49,7 @@ def fetch_ohlcv(
 
     # Drop rows with missing data
     result.dropna(inplace=True)
+    result.attrs["fetched_at_utc"] = datetime.now(UTC)
 
     return result
 

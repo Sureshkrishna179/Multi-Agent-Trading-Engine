@@ -2,6 +2,13 @@
 # Multi-Agent Trading Bot — Python Dependencies
 # ============================================
 
+# --- Hugging Face Spaces UI & Persistence ---
+gradio
+supabase
+apscheduler
+pytz
+requests
+
 # --- Market Data Feeds ---
 yfinance
 ccxt
@@ -19,12 +26,9 @@ praw
 ntscraper
 pycoingecko
 
-# --- Dashboard & Web Server ---
-streamlit
+# --- Web API & Utilities ---
 fastapi
 uvicorn[standard]
-
-# --- Utilities ---
 python-dotenv
 httpx
 pydantic
@@ -33,3 +37,6 @@ pydantic
 scikit-learn
 xgboost
 joblib
+
+# --- Testing ---
+pytest

@@ -1,8 +1,8 @@
 """
-Global Configuration — Multi-Agent Trading Bot
-================================================
-Centralized settings for risk parameters, capital allocation,
-indicator periods, strategy thresholds, and API credentials.
+Global Configuration & Double-Lock Live Safety — Multi-Agent Trading Bot
+========================================================================
+All credentials, risk limits, and feature flags are loaded strictly from
+environment variables via ``os.getenv()``.
 """
 
 import os
@@ -27,19 +27,156 @@ def round_price(value: float | None) -> float:
     return round(val, 8)
 
 
-# ── Execution Mode ──────────────────────────────────────────────
-EXECUTION_MODE = os.getenv("EXECUTION_MODE", "PAPER")  # "PAPER" or "LIVE"
+def _env_str(name: str, default: str = "") -> str:
+    val = os.getenv(name)
+    return default if val is None else val.strip()
 
 
-# ── Capital & Risk Parameters ───────────────────────────────────
-DEFAULT_CAPITAL_INR = float(os.getenv("DEFAULT_CAPITAL_INR", "100000"))   # ₹1,00,000
-DEFAULT_CAPITAL_USD = float(os.getenv("DEFAULT_CAPITAL_USD", "10000"))    # $10,000
-MAX_RISK_PER_TRADE = float(os.getenv("MAX_RISK_PER_TRADE", "0.02"))      # 2% max risk
-MIN_RISK_REWARD = 2.0   # Minimum Risk-to-Reward ratio (1:2)
-MAX_DAILY_DRAWDOWN = 0.06  # 6% max daily drawdown — halt all trading
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError:
+        return default
 
 
-# ── Technical Indicator Periods (Agent 1) ───────────────────────
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return float(raw.strip())
+    except ValueError:
+        return default
+
+
+# ── Credentials & Platform Secrets (Env-Only) ──────────────────
+GEMINI_API_KEY = _env_str("GEMINI_API_KEY", "")
+SUPABASE_URL = _env_str("SUPABASE_URL", "")
+SUPABASE_KEY = _env_str("SUPABASE_KEY", "")
+TELEGRAM_BOT_TOKEN = _env_str("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_ID = _env_str("TELEGRAM_CHAT_ID", "")
+BINANCE_API_KEY = _env_str("BINANCE_API_KEY", "")
+BINANCE_SECRET = _env_str("BINANCE_SECRET", "") or _env_str("BINANCE_API_SECRET", "")
+BINANCE_API_SECRET = BINANCE_SECRET  # Legacy alias for backward compatibility
+DASHBOARD_PIN = _env_str("DASHBOARD_PIN", "")
+
+# Optional legacy/data provider keys
+REDDIT_CLIENT_ID = _env_str("REDDIT_CLIENT_ID", "")
+REDDIT_CLIENT_SECRET = _env_str("REDDIT_CLIENT_SECRET", "")
+REDDIT_USER_AGENT = _env_str("REDDIT_USER_AGENT", "TradingBot/2.0")
+TWITTER_BEARER_TOKEN = _env_str("TWITTER_BEARER_TOKEN", "")
+
+# ── Double-Lock Live Trading Guard ─────────────────────────────
+TRADING_MODE = (_env_str("TRADING_MODE", "") or _env_str("EXECUTION_MODE", "PAPER")).upper()
+CONFIRM_LIVE_TRADING = _env_str("CONFIRM_LIVE_TRADING", "NO").upper()
+EXECUTION_MODE = TRADING_MODE  # Backward-compatible alias
+
+_INITIAL_TRADING_MODE_ENV = os.getenv("TRADING_MODE")
+_INITIAL_CONFIRM_LIVE_ENV = os.getenv("CONFIRM_LIVE_TRADING")
+
+
+def reload_config() -> None:
+    """Refresh configuration globals from current environment variables."""
+    global GEMINI_API_KEY, SUPABASE_URL, SUPABASE_KEY
+    global TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+    global BINANCE_API_KEY, BINANCE_SECRET, BINANCE_API_SECRET, DASHBOARD_PIN
+    global TRADING_MODE, CONFIRM_LIVE_TRADING, EXECUTION_MODE
+    global MAX_OPEN_POSITIONS, MAX_POSITION_SIZE_PCT, MAX_DAILY_LOSS_PCT
+    global MAX_TRADES_PER_DAY, MAX_TRADES_PER_HOUR
+    global MOMENTUM_SWITCH_THRESHOLD, MAX_PRICE_STALENESS_SEC
+    global CRYPTO_SCAN_INTERVAL_MIN, SYMBOL_COOLDOWN_SEC, MAX_PRICE_DEVIATION_PCT
+    global DEFAULT_CAPITAL_INR, DEFAULT_CAPITAL_USD, MAX_RISK_PER_TRADE, MAX_DAILY_DRAWDOWN
+
+    GEMINI_API_KEY = _env_str("GEMINI_API_KEY", "")
+    SUPABASE_URL = _env_str("SUPABASE_URL", "")
+    SUPABASE_KEY = _env_str("SUPABASE_KEY", "")
+    TELEGRAM_BOT_TOKEN = _env_str("TELEGRAM_BOT_TOKEN", "")
+    TELEGRAM_CHAT_ID = _env_str("TELEGRAM_CHAT_ID", "")
+    BINANCE_API_KEY = _env_str("BINANCE_API_KEY", "")
+    BINANCE_SECRET = _env_str("BINANCE_SECRET", "") or _env_str("BINANCE_API_SECRET", "")
+    BINANCE_API_SECRET = BINANCE_SECRET
+    DASHBOARD_PIN = _env_str("DASHBOARD_PIN", "")
+
+    TRADING_MODE = (_env_str("TRADING_MODE", "") or _env_str("EXECUTION_MODE", "PAPER")).upper()
+    CONFIRM_LIVE_TRADING = _env_str("CONFIRM_LIVE_TRADING", "NO").upper()
+    EXECUTION_MODE = TRADING_MODE
+
+    MAX_OPEN_POSITIONS = _env_int("MAX_OPEN_POSITIONS", 5)
+    MAX_POSITION_SIZE_PCT = _env_float("MAX_POSITION_SIZE_PCT", 0.15)
+    MAX_DAILY_LOSS_PCT = _env_float("MAX_DAILY_LOSS_PCT", 0.03)
+    MAX_TRADES_PER_DAY = _env_int("MAX_TRADES_PER_DAY", 6)
+    MAX_TRADES_PER_HOUR = _env_int("MAX_TRADES_PER_HOUR", 2)
+    MOMENTUM_SWITCH_THRESHOLD = _env_float("MOMENTUM_SWITCH_THRESHOLD", 0.25)
+    MAX_PRICE_STALENESS_SEC = _env_int("MAX_PRICE_STALENESS_SEC", 120)
+    CRYPTO_SCAN_INTERVAL_MIN = _env_int("CRYPTO_SCAN_INTERVAL_MIN", 30)
+    SYMBOL_COOLDOWN_SEC = _env_int("SYMBOL_COOLDOWN_SEC", 1800)
+    MAX_PRICE_DEVIATION_PCT = _env_float("MAX_PRICE_DEVIATION_PCT", 0.35)
+
+    DEFAULT_CAPITAL_INR = _env_float("DEFAULT_CAPITAL_INR", 100_000.0)
+    DEFAULT_CAPITAL_USD = _env_float("DEFAULT_CAPITAL_USD", 10_000.0)
+    MAX_RISK_PER_TRADE = _env_float("MAX_RISK_PER_TRADE", 0.02)
+    MAX_DAILY_DRAWDOWN = MAX_DAILY_LOSS_PCT
+
+
+def get_trading_mode() -> str:
+    """Return active trading mode ('PAPER' or 'LIVE'), respecting env overrides."""
+    env_mode = os.getenv("TRADING_MODE")
+    if env_mode is not None and env_mode != _INITIAL_TRADING_MODE_ENV:
+        return env_mode.strip().upper()
+    return TRADING_MODE.strip().upper()
+
+
+def is_live_trading_enabled() -> bool:
+    """
+    Double-Lock Live Guard.
+    Live execution is strictly blocked unless BOTH:
+      1. TRADING_MODE == 'LIVE'
+      2. CONFIRM_LIVE_TRADING == 'YES'
+    """
+    env_mode = os.getenv("TRADING_MODE")
+    env_confirm = os.getenv("CONFIRM_LIVE_TRADING")
+
+    mode = (
+        env_mode.strip().upper()
+        if (env_mode is not None and env_mode != _INITIAL_TRADING_MODE_ENV)
+        else TRADING_MODE.strip().upper()
+    )
+    confirm = (
+        env_confirm.strip().upper()
+        if (env_confirm is not None and env_confirm != _INITIAL_CONFIRM_LIVE_ENV)
+        else CONFIRM_LIVE_TRADING.strip().upper()
+    )
+    return mode == "LIVE" and confirm == "YES"
+
+
+# ── Deterministic Risk & Guard Limits ──────────────────────────
+MAX_OPEN_POSITIONS = _env_int("MAX_OPEN_POSITIONS", 5)
+MAX_POSITION_SIZE_PCT = _env_float("MAX_POSITION_SIZE_PCT", 0.15)
+MAX_DAILY_LOSS_PCT = _env_float("MAX_DAILY_LOSS_PCT", 0.03)
+MAX_TRADES_PER_DAY = _env_int("MAX_TRADES_PER_DAY", 6)
+MAX_TRADES_PER_HOUR = _env_int("MAX_TRADES_PER_HOUR", 2)
+MOMENTUM_SWITCH_THRESHOLD = _env_float("MOMENTUM_SWITCH_THRESHOLD", 0.25)
+MAX_PRICE_STALENESS_SEC = _env_int("MAX_PRICE_STALENESS_SEC", 120)
+CRYPTO_SCAN_INTERVAL_MIN = _env_int("CRYPTO_SCAN_INTERVAL_MIN", 30)
+SYMBOL_COOLDOWN_SEC = _env_int("SYMBOL_COOLDOWN_SEC", 1800)
+MAX_PRICE_DEVIATION_PCT = _env_float("MAX_PRICE_DEVIATION_PCT", 0.35)
+CONSECUTIVE_ERROR_LIMIT = 3
+
+# ── Capital & Legacy Risk Parameters ───────────────────────────
+DEFAULT_CAPITAL_INR = _env_float("DEFAULT_CAPITAL_INR", 100_000.0)
+DEFAULT_CAPITAL_USD = _env_float("DEFAULT_CAPITAL_USD", 10_000.0)
+DEFAULT_PAPER_CASH = _env_float("DEFAULT_PAPER_CASH", 10_000.0)
+MAX_RISK_PER_TRADE = _env_float("MAX_RISK_PER_TRADE", 0.02)
+MIN_RISK_REWARD = 1.5
+MAX_DAILY_DRAWDOWN = MAX_DAILY_LOSS_PCT
+
+# ── Paper Fee Schedules ────────────────────────────────────────
+BINANCE_SPOT_FEE_PCT = 0.001  # 0.1% per side
+
+# ── Technical Indicator Periods (Agent 1) ──────────────────────
 RSI_PERIOD = 14
 SMA_SHORT = 20
 SMA_MEDIUM = 50
@@ -51,13 +188,10 @@ MACD_SIGNAL = 9
 BOLLINGER_PERIOD = 20
 BOLLINGER_STD = 2
 
+# ── Sentiment Thresholds (Agent 2) ─────────────────────────────
+SENTIMENT_BULLISH_THRESHOLD = 60
+SENTIMENT_BEARISH_THRESHOLD = 40
 
-# ── Sentiment Thresholds (Agent 2) ──────────────────────────────
-SENTIMENT_BULLISH_THRESHOLD = 60   # Score > 60 → Bullish
-SENTIMENT_BEARISH_THRESHOLD = 40   # Score < 40 → Bearish
-# Score 40–60 → Neutral
-
-# Sentiment Source Weights (Total = 1.0)
 SENTIMENT_WEIGHTS = {
     "news": 0.30,
     "reddit": 0.20,
@@ -65,61 +199,27 @@ SENTIMENT_WEIGHTS = {
     "stocktwits": 0.10,
     "tradingview": 0.10,
     "fear_greed": 0.10,
-    "community": 0.05
+    "community": 0.05,
 }
 
-# ── Fundamental Analysis Thresholds (Agent 5) ───────────────────
-FUNDAMENTAL_PE_MAX = 30.0          # Max acceptable P/E ratio
-FUNDAMENTAL_DEBT_EQUITY_MAX = 1.5  # Max acceptable D/E ratio
-FUNDAMENTAL_REVENUE_GROWTH_MIN = 0.05  # Minimum 5% YoY revenue growth
+# ── Fundamental Analysis Thresholds (Agent 5) ──────────────────
+FUNDAMENTAL_PE_MAX = 30.0
+FUNDAMENTAL_DEBT_EQUITY_MAX = 1.5
+FUNDAMENTAL_REVENUE_GROWTH_MIN = 0.05
 
-
-# ── Strategy Playbook Thresholds (Agent 3) ──────────────────────
-MOMENTUM_RSI_CEILING = 70    # RSI must be < 70 for momentum entry
-REVERSION_RSI_FLOOR = 30    # RSI must be < 30 for mean reversion entry
-DEFAULT_SL_PERCENT = 0.05  # 5% stop-loss from entry (fallback)
-DEFAULT_TP_PERCENT = 0.10  # 10% take-profit from entry (1:2 R:R)
-
+# ── Strategy Playbook Thresholds (Agent 3) ─────────────────────
+MOMENTUM_RSI_CEILING = 70
+REVERSION_RSI_FLOOR = 30
+DEFAULT_SL_PERCENT = 0.05
+DEFAULT_TP_PERCENT = 0.10
 
 # ── Screener Settings ──────────────────────────────────────────
-SCREENER_TOP_N = 5             # Number of top picks to send to the full 8-agent pipeline
-SCREENER_MIN_VOLUME_RATIO = 1.2  # Volume must be 1.2x the 20-day average to qualify
-SCREENER_MIN_MOVE_PCT = 0.5    # Minimum absolute % move today to qualify
-
-
-# ── API Keys ────────────────────────────────────────────────────
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-
-# Angel One SmartAPI
-ANGEL_API_KEY = os.getenv("ANGEL_API_KEY", "")
-ANGEL_CLIENT_ID = os.getenv("ANGEL_CLIENT_ID", "")
-ANGEL_PASSWORD = os.getenv("ANGEL_PASSWORD", "")
-ANGEL_TOTP_SECRET = os.getenv("ANGEL_TOTP_SECRET", "")
-
-# Dhan HQ
-DHAN_ACCESS_TOKEN = os.getenv("DHAN_ACCESS_TOKEN", "")
-DHAN_CLIENT_ID = os.getenv("DHAN_CLIENT_ID", "")
-
-# Binance
-BINANCE_API_KEY = os.getenv("BINANCE_API_KEY", "")
-BINANCE_API_SECRET = os.getenv("BINANCE_API_SECRET", "")
-
-# Delta Exchange India
-DELTA_API_KEY = os.getenv("DELTA_API_KEY", "")
-DELTA_API_SECRET = os.getenv("DELTA_API_SECRET", "")
-
-# Reddit API
-REDDIT_CLIENT_ID = os.getenv("REDDIT_CLIENT_ID", "")
-REDDIT_CLIENT_SECRET = os.getenv("REDDIT_CLIENT_SECRET", "")
-REDDIT_USER_AGENT = os.getenv("REDDIT_USER_AGENT", "TradingBot/1.0")
-
-# Twitter API
-TWITTER_BEARER_TOKEN = os.getenv("TWITTER_BEARER_TOKEN", "")
-
+SCREENER_TOP_N = 5
+SCREENER_MIN_VOLUME_RATIO = 1.2
+SCREENER_MIN_MOVE_PCT = 0.5
 
 # ── Default Watchlists (50 Indian Stocks + 50 Crypto Coins) ────
 INDIAN_WATCHLIST = [
-    # ── Nifty 50 Core ──
     "RELIANCE.NS",
     "TCS.NS",
     "HDFCBANK.NS",
@@ -135,7 +235,6 @@ INDIAN_WATCHLIST = [
     "HINDUNILVR.NS",
     "ASIANPAINT.NS",
     "BAJFINANCE.NS",
-    # ── Large Cap Diversified ──
     "TATAMOTORS.NS",
     "SUNPHARMA.NS",
     "TITAN.NS",
@@ -146,31 +245,26 @@ INDIAN_WATCHLIST = [
     "POWERGRID.NS",
     "ONGC.NS",
     "COALINDIA.NS",
-    # ── Banking & Financial ──
     "BAJAJFINSV.NS",
     "INDUSINDBK.NS",
     "BANKBARODA.NS",
     "PNB.NS",
     "SBILIFE.NS",
-    # ── Auto & Industrial ──
     "TATASTEEL.NS",
     "JSWSTEEL.NS",
     "HINDALCO.NS",
     "M&M.NS",
     "HEROMOTOCO.NS",
-    # ── IT & Tech ──
     "TECHM.NS",
     "LTIM.NS",
     "PERSISTENT.NS",
     "COFORGE.NS",
     "MPHASIS.NS",
-    # ── Pharma & Healthcare ──
     "DRREDDY.NS",
     "CIPLA.NS",
     "DIVISLAB.NS",
     "APOLLOHOSP.NS",
     "MAXHEALTH.NS",
-    # ── FMCG & Consumer ──
     "NESTLEIND.NS",
     "BRITANNIA.NS",
     "DABUR.NS",
@@ -179,7 +273,6 @@ INDIAN_WATCHLIST = [
 ]
 
 CRYPTO_WATCHLIST = [
-    # ── Top 10 by Market Cap ──
     "BTC/USDT",
     "ETH/USDT",
     "SOL/USDT",
@@ -190,7 +283,6 @@ CRYPTO_WATCHLIST = [
     "DOGE/USDT",
     "LINK/USDT",
     "DOT/USDT",
-    # ── Layer 1 Blockchains ──
     "MATIC/USDT",
     "NEAR/USDT",
     "ATOM/USDT",
@@ -201,7 +293,6 @@ CRYPTO_WATCHLIST = [
     "INJ/USDT",
     "FTM/USDT",
     "ALGO/USDT",
-    # ── DeFi ──
     "UNI/USDT",
     "AAVE/USDT",
     "MKR/USDT",
@@ -212,25 +303,21 @@ CRYPTO_WATCHLIST = [
     "DYDX/USDT",
     "1INCH/USDT",
     "LDO/USDT",
-    # ── AI & Compute ──
     "FET/USDT",
     "RENDER/USDT",
     "TAO/USDT",
     "ARKM/USDT",
     "AKT/USDT",
-    # ── Gaming & Metaverse ──
     "IMX/USDT",
     "GALA/USDT",
     "AXS/USDT",
     "SAND/USDT",
     "MANA/USDT",
-    # ── Meme Coins ──
     "SHIB/USDT",
     "PEPE/USDT",
     "WIF/USDT",
     "BONK/USDT",
     "FLOKI/USDT",
-    # ── Infrastructure & Oracles ──
     "FIL/USDT",
     "AR/USDT",
     "GRT/USDT",
@@ -238,8 +325,7 @@ CRYPTO_WATCHLIST = [
     "TRX/USDT",
 ]
 
-
-# ── News Sources for Sentiment (Agent 2) ───────────────────────
+# ── News Sources for Sentiment (Agent 2) ──────────────────────
 NEWS_RSS_FEEDS = {
     "moneycontrol": "https://www.moneycontrol.com/rss/latestnews.xml",
     "economic_times_markets": "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms",
