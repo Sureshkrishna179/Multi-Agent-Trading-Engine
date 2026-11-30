@@ -8,7 +8,7 @@ plus privilege isolation, PIN protection, and fail-closed DB behavior.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -90,7 +90,7 @@ class _FakeQuery:
 
     def execute(self) -> _FakeResp:
         rows = self._store.setdefault(self._table, [])
-        now_iso = datetime.now(UTC).isoformat()
+        now_iso = datetime.now(timezone.utc).isoformat()
 
         if self._op == "select":
             matched = [dict(r) for r in rows if self._matches(r)]
@@ -150,7 +150,7 @@ class FakeSupabaseClient:
                     "pause_reason": "",
                     "last_stock_run": None,
                     "last_crypto_run": None,
-                    "updated_at": datetime.now(UTC).isoformat(),
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
                 }
             ],
             "positions": [],
@@ -194,7 +194,7 @@ def _fresh_snapshot(symbol: str = "BTC/USDT", price: float = 100.0) -> MarketSna
         symbol=symbol,
         price=price,
         prev_close=99.0,
-        timestamp_utc=datetime.now(UTC) - timedelta(seconds=5),
+        timestamp_utc=datetime.now(timezone.utc) - timedelta(seconds=5),
     )
 
 
@@ -264,7 +264,7 @@ def test_stale_price_blocked() -> None:
         symbol="BTC/USDT",
         price=100.0,
         prev_close=99.0,
-        timestamp_utc=datetime.now(UTC) - timedelta(seconds=config.MAX_PRICE_STALENESS_SEC + 30),
+        timestamp_utc=datetime.now(timezone.utc) - timedelta(seconds=config.MAX_PRICE_STALENESS_SEC + 30),
     )
 
     decision = evaluate_trade_guard(_valid_proposal(), stale_snap, db, notifier=notifier)
@@ -323,7 +323,7 @@ def test_hourly_and_daily_rate_limits_enforced(monkeypatch: pytest.MonkeyPatch) 
 
     # Backdate prior 2 logs > 1h ago (same day) and consume 3rd daily slot, then hit daily limit
     for row in fake_supa.store["trade_logs"]:
-        row["created_at"] = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+        row["created_at"] = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
 
     monkeypatch.setattr(config, "MAX_TRADES_PER_DAY", 2)
     d_day_block = evaluate_trade_guard(

@@ -15,7 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -103,8 +103,8 @@ class MarketSnapshot(BaseModel):
     @classmethod
     def _ensure_utc(cls, dt: datetime) -> datetime:
         if dt.tzinfo is None:
-            return dt.replace(tzinfo=UTC)
-        return dt.astimezone(UTC)
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
 
 
 class GuardDecision(BaseModel):
@@ -164,7 +164,7 @@ def build_idempotency_key(
     bucket_minutes: int = 15,
 ) -> str:
     """Build deterministic per-cycle idempotency key to prevent duplicate execution on retries."""
-    ts = now_utc or datetime.now(UTC)
+    ts = now_utc or datetime.now(timezone.utc)
     bucket_epoch = int(ts.timestamp()) // max(60, bucket_minutes * 60)
     raw = f"{symbol.upper()}:{market.upper()}:{action.upper()}:{bucket_epoch}"
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
@@ -211,9 +211,9 @@ def evaluate_trade_guard(
     Run all deterministic risk, freshness, rate-limit, idempotency,
     circuit-breaker, and momentum-switch checks before any order execution.
     """
-    current_time = now_utc or datetime.now(UTC)
+    current_time = now_utc or datetime.now(timezone.utc)
     if current_time.tzinfo is None:
-        current_time = current_time.replace(tzinfo=UTC)
+        current_time = current_time.replace(tzinfo=timezone.utc)
 
     fallback_symbol = (
         raw_proposal.get("symbol")

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from src import config
@@ -81,7 +81,7 @@ def propose_trade(
 
     fetched_at = df.attrs.get("fetched_at_utc") if hasattr(df, "attrs") else None
     if not isinstance(fetched_at, datetime):
-        fetched_at = datetime.now(UTC)
+        fetched_at = datetime.now(timezone.utc)
     prev_close = float(df["close"].iloc[-2]) if len(df) >= 2 else float(current_price)
 
     verified_snapshot = snapshot or MarketSnapshot(

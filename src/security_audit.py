@@ -16,7 +16,7 @@ import os
 import re
 import time
 import traceback
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -276,7 +276,7 @@ def run_startup_audit(db: Any = None, notifier: Any = None) -> dict[str, Any]:
         status = "CRITICAL"
 
     report: dict[str, Any] = {
-        "timestamp": datetime.now(UTC).isoformat(),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
         "status": status,
         "severity": severity,
         "trading_mode": config.get_trading_mode(),

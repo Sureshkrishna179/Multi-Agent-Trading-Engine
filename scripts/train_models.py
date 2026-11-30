@@ -20,7 +20,7 @@ import argparse
 import json
 import os
 import sys
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -308,7 +308,7 @@ def main():
     avg_accuracy = float(np.mean([r["accuracy"] for r in trained])) if trained else 0.0
 
     final_report = {
-        "trained_at": datetime.now(UTC).isoformat(),
+        "trained_at": datetime.now(timezone.utc).isoformat(),
         "total_tickers": len(all_reports),
         "successfully_trained": len(trained),
         "average_accuracy": round(avg_accuracy, 1),

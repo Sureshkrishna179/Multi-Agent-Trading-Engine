@@ -132,12 +132,18 @@ class GapFillCounter(BaseStrategy):
 
         if gap_pct > 2 and score < 40:
             return self._triggered(
-                "SELL", 0.6, f"Gap up {
-                    gap_pct:.1f}% but sentiment bearish ({score}/100) — gap fill expected")
+                "SELL",
+                0.6,
+                f"Gap up {gap_pct:.1f}% but sentiment bearish "
+                f"({score}/100) — gap fill expected",
+            )
         if gap_pct < -2 and score > 60:
             return self._triggered(
-                "BUY", 0.6, f"Gap down {
-                    gap_pct:.1f}% but sentiment bullish ({score}/100) — gap fill expected")
+                "BUY",
+                0.6,
+                f"Gap down {gap_pct:.1f}% but sentiment bullish "
+                f"({score}/100) — gap fill expected",
+            )
         return self._not_triggered()
 
 
@@ -163,8 +169,11 @@ class BreakoutPullbackRetest(BaseStrategy):
 
         if broke_above and near_level and curr_price >= resistance:
             return self._triggered(
-                "BUY", 0.73, f"Pullback retest of breakout level {
-                    resistance:.2f} — new support confirmed")
+                "BUY",
+                0.73,
+                f"Pullback retest of breakout level {resistance:.2f} — "
+                "new support confirmed",
+            )
         return self._not_triggered()
 
 
@@ -298,11 +307,13 @@ class MultiTimeframeConfluence(BaseStrategy):
             sentiment_bullish = True
 
         if bullish_count >= 4:
+            sent_note = "+ sentiment" if sentiment_bullish else ""
             return self._triggered(
-                "BUY", min(
-                    0.9, bullish_count * 0.18), f"Multi-timeframe confluence — {bullish_count}/5 factors bullish (RSI={
-                    rsi:.0f}, MACD+, above SMAs{
-                    '+ sentiment' if sentiment_bullish else ''})")
+                "BUY",
+                min(0.9, bullish_count * 0.18),
+                f"Multi-timeframe confluence — {bullish_count}/5 factors bullish "
+                f"(RSI={rsi:.0f}, MACD+, above SMAs{sent_note})",
+            )
 
         # All bearish
         bearish_count = 0

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any
 
 import pytz
@@ -81,7 +81,7 @@ def _run_market_cycle(
                 executed += 1
 
         try:
-            active_db.update_bot_state({run_field: datetime.now(UTC).isoformat()})
+            active_db.update_bot_state({run_field: datetime.now(timezone.utc).isoformat()})
         except Exception as exc:
             logger.warning("Failed updating %s timestamp: %s", run_field, redact_secrets(str(exc)))
 

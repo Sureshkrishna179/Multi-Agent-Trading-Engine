@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from src import config
@@ -126,7 +126,7 @@ class DatabaseClient:
                 "consecutive_errors": 0,
                 "is_paused": False,
                 "pause_reason": "",
-                "updated_at": datetime.now(UTC).isoformat(),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
             }
             self._execute_with_retry("seed_bot_state", lambda c: c.table("bot_state").upsert(seed).execute())
             seed["db_healthy"] = True
@@ -146,7 +146,7 @@ class DatabaseClient:
 
     def update_bot_state(self, fields: dict[str, Any]) -> dict[str, Any]:
         """Update singleton bot_state fields with UTC timestamp."""
-        payload = {**fields, "updated_at": datetime.now(UTC).isoformat()}
+        payload = {**fields, "updated_at": datetime.now(timezone.utc).isoformat()}
         resp = self._execute_with_retry(
             "update_bot_state",
             lambda c: c.table("bot_state").update(payload).eq("id", 1).execute(),
@@ -210,7 +210,7 @@ class DatabaseClient:
 
     def close_position(self, position_id: str) -> dict[str, Any] | None:
         """Mark an open position CLOSED with UTC timestamp."""
-        payload = {"status": "CLOSED", "closed_at": datetime.now(UTC).isoformat()}
+        payload = {"status": "CLOSED", "closed_at": datetime.now(timezone.utc).isoformat()}
         resp = self._execute_with_retry(
             "close_position",
             lambda c: c.table("positions").update(payload).eq("id", position_id).execute(),
@@ -286,8 +286,8 @@ class DatabaseClient:
         raw_ts = rows[0].get("created_at")
         if not raw_ts:
             return None
-        dt = datetime.fromisoformat(str(raw_ts))
-        return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+        dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
     def insert_audit_log(
         self,
@@ -327,7 +327,7 @@ class DatabaseClient:
 
     def count_rejections_today(self) -> int:
         """Count GUARD_REJECTED audit events since UTC midnight."""
-        day_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+        day_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
         resp = self._execute_with_retry(
             "count_rejections_today",
             lambda c: (
@@ -342,7 +342,7 @@ class DatabaseClient:
 
     def get_daily_window_counts(self) -> tuple[int, int]:
         """Return (trades_last_hour, trades_today_utc)."""
-        now = datetime.now(UTC)
+        now = datetime.now(timezone.utc)
         one_hour_ago = now - timedelta(hours=1)
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         return self.count_trades_since(one_hour_ago), self.count_trades_since(day_start)

@@ -130,12 +130,18 @@ class ATRTrailingStop(BaseStrategy):
         price = curr["close"]
         if recent_high - price > 2 * atr:
             return self._triggered(
-                "SELL", 0.6, f"Price dropped {
-                    recent_high - price:.2f} from high > 2x ATR — trailing stop exit")
+                "SELL",
+                0.6,
+                f"Price dropped {recent_high - price:.2f} from high > 2x ATR — "
+                "trailing stop exit",
+            )
         if price - recent_low > 2 * atr:
             return self._triggered(
-                "BUY", 0.6, f"Price rallied {
-                    price - recent_low:.2f} from low > 2x ATR — trailing stop entry")
+                "BUY",
+                0.6,
+                f"Price rallied {price - recent_low:.2f} from low > 2x ATR — "
+                "trailing stop entry",
+            )
         return self._not_triggered()
 
 

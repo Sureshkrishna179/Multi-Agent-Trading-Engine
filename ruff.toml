@@ -1,4 +1,4 @@
-target-version = "py312"
+target-version = "py310"
 line-length = 120
 exclude = [
     ".venv",
@@ -26,6 +26,8 @@ ignore = [
     "S310",    # Audited HTTPS RSS/Gemini REST calls
     "S314",    # RSS XML parsing
     "UP015",   # Explicit "r" mode readability
+    "UP017",   # Python 3.10 compatibility (use timezone.utc instead of datetime.UTC)
+    "FURB162", # Python 3.10 fromisoformat needs explicit .replace("Z", "+00:00")
     "PLC0415", # Intentional lazy imports to keep startup fast and avoid circular imports
     "PLW0603", # Thread-locked singleton state initialization
 ]

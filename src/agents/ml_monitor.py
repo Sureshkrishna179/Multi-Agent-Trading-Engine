@@ -166,19 +166,19 @@ def get_model_health() -> dict:
         state["is_drifted"] = True
         state["last_drift_time"] = time.time()
         print(
-            f"   🔴 MLOps ALERT: Model drift detected! Accuracy={
-                accuracy:.1%} < {
-                DRIFT_THRESHOLD:.0%}. ML weight → 0%")
+            f"   🔴 MLOps ALERT: Model drift detected! "
+            f"Accuracy={accuracy:.1%} < {DRIFT_THRESHOLD:.0%}. ML weight → 0%"
+        )
 
     elif accuracy >= RECOVERY_THRESHOLD and was_drifted:
         # MODEL RECOVERED — Restore voting weight
         state["is_drifted"] = False
         state["last_recovery_time"] = time.time()
         print(
-            f"   🟢 MLOps: Model recovered! Accuracy={
-                accuracy:.1%} > {
-                RECOVERY_THRESHOLD:.0%}. ML weight → {
-                DEFAULT_ML_WEIGHT:.0%}")
+            f"   🟢 MLOps: Model recovered! "
+            f"Accuracy={accuracy:.1%} > {RECOVERY_THRESHOLD:.0%}. "
+            f"ML weight → {DEFAULT_ML_WEIGHT:.0%}"
+        )
 
     _save_monitor(state)
 

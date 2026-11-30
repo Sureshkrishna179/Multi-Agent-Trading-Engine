@@ -13,7 +13,7 @@ import json
 import os
 import sys
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Ensure project root is on path
@@ -41,7 +41,7 @@ def run_morning_scan(top_per_market: int = 5) -> dict:
     print("=" * 65)
 
     ist_offset = timedelta(hours=5, minutes=30)
-    now_ist = datetime.now(UTC) + ist_offset
+    now_ist = datetime.now(timezone.utc) + ist_offset
     print(f"   Scan Time: {now_ist.strftime('%Y-%m-%d %I:%M %p IST')}")
 
     all_results = []

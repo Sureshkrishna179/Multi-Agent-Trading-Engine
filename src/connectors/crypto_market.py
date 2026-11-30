@@ -8,7 +8,7 @@ using the CCXT library, which provides a unified API across 100+ exchanges
 
 import threading
 import time
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any
 
 import ccxt
@@ -86,7 +86,7 @@ def fetch_ohlcv(
                 df = pd.DataFrame(raw, columns=["timestamp", "open", "high", "low", "close", "volume"])
                 df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
                 df.set_index("timestamp", inplace=True)
-                df.attrs["fetched_at_utc"] = datetime.now(UTC)
+                df.attrs["fetched_at_utc"] = datetime.now(timezone.utc)
                 return df
         except Exception as e:
             _mark_exchange_failure(ex_name, e)

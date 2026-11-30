@@ -64,14 +64,18 @@ class BollingerMeanReversion(BaseStrategy):
 
         if position < 0.05:  # Very close to lower band
             return self._triggered(
-                "BUY", 0.7, f"Price at {
-                    position:.0%} of BB range — strong reversion to middle ({
-                    bb_m:.2f}) expected")
+                "BUY",
+                0.7,
+                f"Price at {position:.0%} of BB range — "
+                f"strong reversion to middle ({bb_m:.2f}) expected",
+            )
         if position > 0.95:  # Very close to upper band
             return self._triggered(
-                "SELL", 0.7, f"Price at {
-                    position:.0%} of BB range — reversion to middle ({
-                    bb_m:.2f}) expected")
+                "SELL",
+                0.7,
+                f"Price at {position:.0%} of BB range — "
+                f"reversion to middle ({bb_m:.2f}) expected",
+            )
         return self._not_triggered()
 
 

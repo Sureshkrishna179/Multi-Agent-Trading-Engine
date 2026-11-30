@@ -190,10 +190,11 @@ def select_top_signal(confluence: dict) -> dict:
                 4),
             "strategy": "CONFLUENCE_BUY",
             "top_strategies": top_names,
-            "reasoning": f"{buy_count} strategies agree on BUY (score: {
-                buy_score:.2f} vs SELL: {
-                sell_score:.2f}). Top signals: {
-                    '; '.join(top_reasons)}",
+            "reasoning": (
+                f"{buy_count} strategies agree on BUY "
+                f"(score: {buy_score:.2f} vs SELL: {sell_score:.2f}). "
+                f"Top signals: {'; '.join(top_reasons)}"
+            ),
             "confluence_buy": buy_count,
             "confluence_sell": sell_count,
         }
@@ -214,10 +215,11 @@ def select_top_signal(confluence: dict) -> dict:
                 4),
             "strategy": "CONFLUENCE_SELL",
             "top_strategies": top_names,
-            "reasoning": f"{sell_count} strategies agree on SELL (score: {
-                sell_score:.2f} vs BUY: {
-                buy_score:.2f}). Top signals: {
-                    '; '.join(top_reasons)}",
+            "reasoning": (
+                f"{sell_count} strategies agree on SELL "
+                f"(score: {sell_score:.2f} vs BUY: {buy_score:.2f}). "
+                f"Top signals: {'; '.join(top_reasons)}"
+            ),
             "confluence_buy": buy_count,
             "confluence_sell": sell_count,
         }
@@ -226,9 +228,11 @@ def select_top_signal(confluence: dict) -> dict:
         "action": "HOLD",
         "confidence": 0.0,
         "strategy": "CAPITAL_PRESERVATION",
-        "reasoning": f"No clear confluence. BUY: {buy_count} strategies ({
-            buy_score:.2f}), SELL: {sell_count} ({
-            sell_score:.2f}). Waiting for stronger signal.",
+        "reasoning": (
+            f"No clear confluence. BUY: {buy_count} strategies "
+            f"({buy_score:.2f}), SELL: {sell_count} ({sell_score:.2f}). "
+            "Waiting for stronger signal."
+        ),
         "confluence_buy": buy_count,
         "confluence_sell": sell_count,
     }
