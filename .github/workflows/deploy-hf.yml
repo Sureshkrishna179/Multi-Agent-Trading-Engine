@@ -35,5 +35,11 @@ jobs:
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
 
-          # Push HEAD cleanly to Hugging Face Space main branch
-          git push --force "https://oauth2:${HF_TOKEN}@huggingface.co/spaces/${TARGET_SPACE}" HEAD:main
+          # Create a clean single-commit snapshot so old binary files in git history
+          # (e.g., .mp4/.pdf) do not trigger Hugging Face's pre-receive hook rejection
+          git checkout --orphan hf-deploy
+          git add -A
+          git commit -m "Deploy to Hugging Face Spaces"
+
+          # Push clean snapshot to Hugging Face Space main branch
+          git push --force "https://oauth2:${HF_TOKEN}@huggingface.co/spaces/${TARGET_SPACE}" hf-deploy:main
