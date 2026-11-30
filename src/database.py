@@ -58,6 +58,11 @@ class DatabaseClient:
             return self._client
         if not config.SUPABASE_URL or not config.SUPABASE_KEY:
             raise DatabaseUnavailableError("SUPABASE_URL or SUPABASE_KEY is not configured.")
+        if "supabase.com/dashboard" in config.SUPABASE_URL:
+            raise DatabaseUnavailableError(
+                "SUPABASE_URL is set to the Supabase Dashboard URL; "
+                "use the Project API URL (https://<project-ref>.supabase.co) instead."
+            )
         if create_client is None:
             raise DatabaseUnavailableError("supabase package is not installed.")
         with self._lock:

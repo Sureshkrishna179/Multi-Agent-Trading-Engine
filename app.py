@@ -19,6 +19,18 @@ import sys
 from pathlib import Path
 from typing import Any
 
+try:
+    import spaces  # type: ignore[import-not-found]
+except ImportError:
+    class _NoOpSpaces:
+        @staticmethod
+        def GPU(fn: Any = None, **_kwargs: Any) -> Any:
+            if fn is None:
+                return lambda inner: inner
+            return fn
+
+    spaces = _NoOpSpaces()  # type: ignore[assignment]
+
 import gradio as gr
 import pandas as pd
 
@@ -118,6 +130,7 @@ def fetch_dashboard_snapshot(db: DatabaseClient | None = None) -> tuple[Any, ...
     return status_md, audit_md, pos_df, trade_df, audit_df
 
 
+@spaces.GPU
 def handle_stock_scan(pin: str) -> tuple[str, Any, Any, Any, Any, Any]:
     ok, msg = verify_dashboard_pin(pin)
     if not ok:
