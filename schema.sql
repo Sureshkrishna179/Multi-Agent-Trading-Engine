@@ -83,3 +83,12 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_event_type ON audit_logs (event_type, created_at DESC);
+
+-- 5. Service-Role Table Privileges (Required for Supabase API access)
+GRANT USAGE ON SCHEMA public TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+    public.positions,
+    public.trade_logs,
+    public.bot_state,
+    public.audit_logs
+TO service_role;
