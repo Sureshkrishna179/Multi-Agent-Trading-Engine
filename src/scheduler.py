@@ -28,6 +28,7 @@ from src.notifier import TelegramNotifier, get_notifier
 from src.pipeline import run_guarded_pipeline
 from src.screener import screen_universe
 from src.security_audit import get_last_audit_report, redact_secrets
+from src.trade_guard import is_nse_market_open, to_ist
 
 logger = logging.getLogger(__name__)
 IST = pytz.timezone("Asia/Kolkata")
@@ -41,6 +42,7 @@ def _run_market_cycle(
     market_key: str,
     db: DatabaseClient | None = None,
     notifier: TelegramNotifier | None = None,
+    now_utc: datetime | None = None,
 ) -> dict[str, Any]:
     """Execute one non-overlapping market scan & guarded execution cycle."""
     active_db = db or get_db()
@@ -54,6 +56,20 @@ def _run_market_cycle(
         if not bot_state.get("db_healthy", True) or bot_state.get("is_paused", False):
             reason = bot_state.get("pause_reason") or "Bot is paused."
             return {"skipped": True, "reason": reason}
+
+        if market_key == "NSE" and not is_nse_market_open(now_utc):
+            ist_str = to_ist(now_utc).strftime("%Y-%m-%d %H:%M IST")
+            active_db.insert_audit_log(
+                event_type="GUARD_REJECTED",
+                severity="INFO",
+                symbol=None,
+                details={
+                    "market": "NSE",
+                    "reason": "SKIPPED_MARKET_CLOSED",
+                    "checked_at_ist": ist_str,
+                },
+            )
+            return {"skipped": True, "reason": "SKIPPED_MARKET_CLOSED"}
 
         screen_market = "indian" if market_key == "NSE" else "crypto"
         run_field = "last_stock_run" if market_key == "NSE" else "last_crypto_run"
@@ -109,17 +125,19 @@ def _run_market_cycle(
 def run_stock_scan_cycle(
     db: DatabaseClient | None = None,
     notifier: TelegramNotifier | None = None,
+    now_utc: datetime | None = None,
 ) -> dict[str, Any]:
     """Run one Indian NSE watchlist scan cycle."""
-    return _run_market_cycle("NSE", db=db, notifier=notifier)
+    return _run_market_cycle("NSE", db=db, notifier=notifier, now_utc=now_utc)
 
 
 def run_crypto_scan_cycle(
     db: DatabaseClient | None = None,
     notifier: TelegramNotifier | None = None,
+    now_utc: datetime | None = None,
 ) -> dict[str, Any]:
     """Run one 24/7 Crypto watchlist scan cycle."""
-    return _run_market_cycle("CRYPTO", db=db, notifier=notifier)
+    return _run_market_cycle("CRYPTO", db=db, notifier=notifier, now_utc=now_utc)
 
 
 def run_daily_summary_job(

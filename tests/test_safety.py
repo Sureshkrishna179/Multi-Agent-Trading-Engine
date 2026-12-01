@@ -16,8 +16,14 @@ import pytest
 import app as gradio_app
 from src import config, execution_engine, security_audit
 from src.database import DatabaseClient
-from src.notifier import TelegramNotifier
-from src.trade_guard import MarketSnapshot, evaluate_trade_guard
+from src.notifier import TelegramNotifier, truncate_on_word_boundary
+from src.scheduler import run_stock_scan_cycle
+from src.trade_guard import (
+    IST,
+    MarketSnapshot,
+    evaluate_trade_guard,
+    is_nse_market_open,
+)
 
 
 class _FakeResp:
@@ -210,6 +216,13 @@ def _reset_paper_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "MOMENTUM_SWITCH_THRESHOLD", 0.25)
     monkeypatch.setattr(config, "MAX_PRICE_STALENESS_SEC", 120)
     monkeypatch.setattr(config, "SYMBOL_COOLDOWN_SEC", 1800)
+    monkeypatch.setattr(config, "MIN_CONVICTION_SCORE", 0.30)
+    monkeypatch.setattr(config, "MIN_RISK_REWARD_RATIO", 2.0)
+    monkeypatch.setattr(config, "MIN_REWARD_TO_FEE_RATIO", 5.0)
+    monkeypatch.setattr(config, "MIN_NSE_ORDER_VALUE_INR", 5000.0)
+    monkeypatch.setattr(config, "ALLOW_CRYPTO_SHORT", "NO")
+    monkeypatch.setattr(config, "USD_INR_RATE", 85.0)
+    monkeypatch.setattr(config, "NSE_HOLIDAYS", set(config.DEFAULT_NSE_HOLIDAYS))
 
 
 # 1. Malformed JSON, missing stop-loss, or negative/NaN price
@@ -505,3 +518,283 @@ def test_supabase_unreachable_fails_closed(monkeypatch: pytest.MonkeyPatch) -> N
     state = db.get_bot_state()
     assert state["is_paused"] is True
     assert state["db_healthy"] is False
+
+
+def _nse_proposal(
+    symbol: str = "RELIANCE.NS",
+    entry: float = 1000.0,
+    sl: float = 970.0,
+    tp: float = 1080.0,
+    momentum: float = 0.72,
+    reasoning: str = "Strong institutional NSE breakout.",
+) -> dict[str, Any]:
+    return {
+        "symbol": symbol,
+        "market": "NSE",
+        "action": "BUY",
+        "entry_price": entry,
+        "stop_loss": sl,
+        "take_profit": tp,
+        "confidence": 0.82,
+        "momentum_score": momentum,
+        "weighted_score": momentum,
+        "reasoning": reasoning,
+        "risk_level": "LOW",
+    }
+
+
+def _nse_snapshot(
+    symbol: str = "RELIANCE.NS",
+    price: float = 1000.0,
+    now_utc: datetime | None = None,
+) -> MarketSnapshot:
+    ref = now_utc or datetime.now(timezone.utc)
+    return MarketSnapshot(
+        symbol=symbol,
+        price=price,
+        prev_close=price * 0.99,
+        timestamp_utc=ref - timedelta(seconds=5),
+    )
+
+
+# 9. Strict non-bypassable NSE Market-Hours & Holiday Guard
+@pytest.mark.parametrize(
+    "label,ist_dt",
+    [
+        ("20:30 IST after close", datetime(2026, 12, 1, 20, 30)),
+        ("09:10 IST pre-open", datetime(2026, 12, 1, 9, 10)),
+        ("15:20 IST CAS window", datetime(2026, 12, 1, 15, 20)),
+        ("Saturday weekend", datetime(2026, 12, 5, 11, 0)),
+        ("2026-12-25 Christmas holiday", datetime(2026, 12, 25, 11, 0)),
+    ],
+)
+def test_nse_blocked_outside_market_hours_and_holidays(label: str, ist_dt: datetime) -> None:
+    localized_ist = IST.localize(ist_dt)
+    utc_dt = localized_ist.astimezone(timezone.utc)
+    assert is_nse_market_open(localized_ist) is False, label
+
+    fake_supa = FakeSupabaseClient(initial_cash=10_000.0)
+    db = DatabaseClient(client=fake_supa)
+    notifier = _DummyNotifier()
+
+    decision = evaluate_trade_guard(
+        _nse_proposal(),
+        _nse_snapshot(now_utc=utc_dt),
+        db,
+        notifier=notifier,
+        now_utc=utc_dt,
+        idempotency_key=f"NSE-CLOSED-{ist_dt.strftime('%Y%m%d%H%M')}",
+    )
+    assert decision.approved is False
+    assert "SKIPPED_MARKET_CLOSED" in decision.reason
+
+    exec_res = execution_engine.execute_decision(decision, db, notifier=notifier, now_utc=utc_dt)
+    assert exec_res["executed"] is False
+    assert len(fake_supa.store["positions"]) == 0
+    assert len(fake_supa.store["trade_logs"]) == 0
+    assert fake_supa.store["bot_state"][0]["cash_balance"] == 10_000.0
+    assert notifier.messages == []
+    assert any(a["event_type"] == "GUARD_REJECTED" for a in fake_supa.store["audit_logs"])
+
+
+def test_nse_scheduler_scan_returns_skipped_market_closed_off_hours() -> None:
+    off_hours_utc = IST.localize(datetime(2026, 12, 1, 20, 30)).astimezone(timezone.utc)
+    fake_supa = FakeSupabaseClient(initial_cash=10_000.0)
+    db = DatabaseClient(client=fake_supa)
+    notifier = _DummyNotifier()
+
+    res = run_stock_scan_cycle(db=db, notifier=notifier, now_utc=off_hours_utc)
+    assert res == {"skipped": True, "reason": "SKIPPED_MARKET_CLOSED"}
+    assert len(fake_supa.store["positions"]) == 0
+    assert notifier.messages == []
+    assert any(
+        a["event_type"] == "GUARD_REJECTED" and a.get("details", {}).get("reason") == "SKIPPED_MARKET_CLOSED"
+        for a in fake_supa.store["audit_logs"]
+    )
+
+
+def test_nse_allowed_during_market_hours_with_inr_usd_conversion() -> None:
+    open_ist = IST.localize(datetime(2026, 12, 1, 10, 30))
+    open_utc = open_ist.astimezone(timezone.utc)
+    assert is_nse_market_open(open_ist) is True
+
+    fake_supa = FakeSupabaseClient(initial_cash=10_000.0)
+    db = DatabaseClient(client=fake_supa)
+    notifier = _DummyNotifier()
+
+    decision = evaluate_trade_guard(
+        _nse_proposal(),
+        _nse_snapshot(now_utc=open_utc),
+        db,
+        notifier=notifier,
+        now_utc=open_utc,
+        idempotency_key="NSE-OPEN-1030",
+    )
+    assert decision.approved is True
+    assert decision.quantity * 1000.0 >= config.MIN_NSE_ORDER_VALUE_INR
+
+    exec_res = execution_engine.execute_decision(decision, db, notifier=notifier, now_utc=open_utc)
+    assert exec_res["executed"] is True
+    # $10,000 * 15% = $1,500 budget (₹127,500) -> 127 shares * ₹1,000 = ₹127,000 (~$1,494.12 USD)
+    remaining_cash = fake_supa.store["bot_state"][0]["cash_balance"]
+    assert 8_400.0 < remaining_cash < 8_600.0
+    assert "Expected R:R:" in notifier.messages[-1]
+    assert "Est. Round-Trip Cost: ₹" in notifier.messages[-1]
+
+
+def test_crypto_runs_24_7_including_off_hours_but_rejects_stale_quotes() -> None:
+    off_hours_utc = IST.localize(datetime(2026, 12, 25, 20, 30)).astimezone(timezone.utc)
+    fake_supa = FakeSupabaseClient(initial_cash=10_000.0)
+    db = DatabaseClient(client=fake_supa)
+    notifier = _DummyNotifier()
+
+    fresh = MarketSnapshot(
+        symbol="BTC/USDT",
+        price=100.0,
+        prev_close=99.0,
+        timestamp_utc=off_hours_utc - timedelta(seconds=5),
+    )
+    d_ok = evaluate_trade_guard(
+        _valid_proposal(),
+        fresh,
+        db,
+        notifier=notifier,
+        now_utc=off_hours_utc,
+        idempotency_key="CRY-247",
+    )
+    assert d_ok.approved is True
+
+    stale = MarketSnapshot(
+        symbol="BTC/USDT",
+        price=100.0,
+        prev_close=99.0,
+        timestamp_utc=off_hours_utc - timedelta(seconds=config.MAX_PRICE_STALENESS_SEC + 30),
+    )
+    d_stale = evaluate_trade_guard(
+        _valid_proposal(),
+        stale,
+        db,
+        notifier=notifier,
+        now_utc=off_hours_utc,
+        idempotency_key="CRY-STALE",
+    )
+    assert d_stale.approved is False
+    assert "Stale market price" in d_stale.reason
+
+
+# 10. Conviction Score, Risk-Reward & Fee Protection Guards
+def test_low_conviction_score_and_weak_judge_rejected() -> None:
+    fake_supa = FakeSupabaseClient()
+    db = DatabaseClient(client=fake_supa)
+
+    low_conv = _valid_proposal(momentum_score=0.16)
+    low_conv["weighted_score"] = 0.16
+    d_low = evaluate_trade_guard(low_conv, _fresh_snapshot(), db, idempotency_key="CONV-016")
+    assert d_low.approved is False
+    assert "conviction" in d_low.reason.lower()
+
+    weak_judge = _valid_proposal(momentum_score=0.70)
+    weak_judge["reasoning"] = "Judge: Strategy desk is flashing zero confluence on this trade."
+    d_weak = evaluate_trade_guard(weak_judge, _fresh_snapshot(), db, idempotency_key="CONV-WEAK")
+    assert d_weak.approved is False
+    assert "zero-confluence" in d_weak.reason.lower()
+
+
+def test_fee_to_reward_and_min_rr_and_min_nse_order_rejected() -> None:
+    fake_supa = FakeSupabaseClient()
+    db = DatabaseClient(client=fake_supa)
+
+    # Low R:R (1.5 < 2.0)
+    low_rr = _valid_proposal()
+    low_rr["stop_loss"] = 90.0
+    low_rr["take_profit"] = 115.0  # reward 15 / risk 10 = 1.5
+    d_rr = evaluate_trade_guard(low_rr, _fresh_snapshot(), db, idempotency_key="RR-LOW")
+    assert d_rr.approved is False
+    assert "Risk-Reward" in d_rr.reason
+
+    # R:R >= 2.0 (2.5), but expected profit (0.5%) < 5x round-trip cost (5 * 0.3% = 1.5%)
+    fee_trap = _valid_proposal()
+    fee_trap["entry_price"] = 100.0
+    fee_trap["stop_loss"] = 99.8
+    fee_trap["take_profit"] = 100.5
+    d_fee = evaluate_trade_guard(fee_trap, _fresh_snapshot(), db, idempotency_key="FEE-TRAP")
+    assert d_fee.approved is False
+    assert "round-trip cost" in d_fee.reason.lower()
+
+    # Tiny NSE order (< ₹5,000) rejected
+    open_utc = IST.localize(datetime(2026, 12, 1, 10, 30)).astimezone(timezone.utc)
+    tiny_supa = FakeSupabaseClient(initial_cash=200.0)  # $200 * 15% * 85 = ₹2,550 < ₹5,000
+    tiny_db = DatabaseClient(client=tiny_supa)
+    d_tiny = evaluate_trade_guard(
+        _nse_proposal(entry=100.0, sl=95.0, tp=115.0),
+        _nse_snapshot(price=100.0, now_utc=open_utc),
+        tiny_db,
+        now_utc=open_utc,
+        idempotency_key="NSE-TINY",
+    )
+    assert d_tiny.approved is False
+    assert "MIN_NSE_ORDER_VALUE_INR" in d_tiny.reason
+
+
+# 11. Spot-Only Short Guard
+def test_crypto_short_blocked_without_open_long(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_supa = FakeSupabaseClient()
+    db = DatabaseClient(client=fake_supa)
+
+    short_prop = {
+        "symbol": "GALA/USDT",
+        "market": "CRYPTO",
+        "action": "SELL",
+        "entry_price": 100.0,
+        "stop_loss": 105.0,
+        "take_profit": 85.0,
+        "confidence": 0.8,
+        "momentum_score": 0.6,
+        "reasoning": "Bearish breakdown with strong volume.",
+        "risk_level": "LOW",
+    }
+    snap = _fresh_snapshot(symbol="GALA/USDT", price=100.0)
+    d_blocked = evaluate_trade_guard(short_prop, snap, db, idempotency_key="SHORT-BLK")
+    assert d_blocked.approved is False
+    assert "Spot-only short guard" in d_blocked.reason
+
+    # Allowed when an OPEN long position exists
+    fake_supa.store["positions"].append(
+        {
+            "id": "long-1",
+            "symbol": "GALA/USDT",
+            "market": "CRYPTO",
+            "side": "BUY",
+            "entry_price": 0.9,
+            "quantity": 100.0,
+            "stop_loss": 0.85,
+            "take_profit": 1.1,
+            "momentum_score": 0.5,
+            "status": "OPEN",
+            "mode": "PAPER",
+        }
+    )
+    d_exit = evaluate_trade_guard(short_prop, snap, db, idempotency_key="SHORT-EXIT")
+    assert d_exit.approved is True
+
+    # Also allowed if ALLOW_CRYPTO_SHORT=YES even with no open long
+    fake_supa.store["positions"].clear()
+    monkeypatch.setattr(config, "ALLOW_CRYPTO_SHORT", "YES")
+    d_short_ok = evaluate_trade_guard(short_prop, snap, db, idempotency_key="SHORT-YES")
+    assert d_short_ok.approved is True
+
+
+# 12. Word-Boundary Telegram Rationale Truncation
+def test_telegram_rationale_truncation_never_splits_words() -> None:
+    long_text = (
+        "The technical desk confirms strong breakout momentum above resistance while macro sentiment "
+        "remains supportive across sectors and institutional volume surges heavily throughout the "
+        "trading session without significant conviction erosion or adverse tail risk."
+    )
+    trimmed = truncate_on_word_boundary(long_text, max_len=220)
+    assert trimmed.endswith("...")
+    assert len(trimmed) <= 223
+    without_ellipsis = trimmed[:-3]
+    last_word = without_ellipsis.split()[-1]
+    assert last_word in long_text.split()
+    assert not trimmed.endswith("convi...")

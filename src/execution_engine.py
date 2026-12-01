@@ -10,6 +10,7 @@ Enforces the Double-Lock Live Guard:
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Any
 
 import ccxt
@@ -17,7 +18,13 @@ import ccxt
 from src import config
 from src.database import DatabaseClient
 from src.security_audit import redact_secrets, sanitize_exception
-from src.trade_guard import GuardDecision, estimate_fee
+from src.trade_guard import (
+    GuardDecision,
+    amount_to_usd,
+    estimate_fee,
+    estimate_round_trip_cost,
+    is_nse_market_open,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +74,7 @@ def execute_decision(
     db: DatabaseClient,
     notifier: Any = None,
     live_client: Any = None,
+    now_utc: datetime | None = None,
 ) -> dict[str, Any]:
     """
     Execute a validated GuardDecision through Paper or Double-Locked Live engine
@@ -82,6 +90,14 @@ def execute_decision(
 
     proposal = decision.proposal
 
+    if proposal.market == "NSE" and not is_nse_market_open(now_utc):
+        return {
+            "executed": False,
+            "mode": config.get_trading_mode(),
+            "action": "HOLD",
+            "reason": "SKIPPED_MARKET_CLOSED",
+        }
+
     # Final pre-execution fail-closed pause check
     bot_state = db.get_bot_state()
     if not bot_state.get("db_healthy", True) or bot_state.get("is_paused", False):
@@ -96,12 +112,12 @@ def execute_decision(
     mode_label = "LIVE" if live_armed else "PAPER"
 
     try:
-        cash_balance = float(bot_state.get("cash_balance", config.DEFAULT_PAPER_CASH))
-        daily_pnl = float(bot_state.get("daily_pnl", 0.0))
+        cash_balance_usd = float(bot_state.get("cash_balance", config.DEFAULT_PAPER_CASH))
+        daily_pnl_usd = float(bot_state.get("daily_pnl", 0.0))
 
         # Handle approved mid-cycle momentum switch first (close weakest position)
-        switch_pnl = 0.0
-        switch_fee = 0.0
+        switch_pnl_usd = 0.0
+        switch_fee_usd = 0.0
         if decision.is_momentum_switch and decision.switch_out_position_id:
             open_positions = db.get_open_positions()
             weakest = next(
@@ -109,16 +125,22 @@ def execute_decision(
                 None,
             )
             if weakest is not None:
+                weak_market = str(weakest.get("market", proposal.market))
                 weak_notional = float(weakest.get("entry_price", 0.0)) * float(weakest.get("quantity", 0.0))
-                switch_fee = estimate_fee(str(weakest.get("market", proposal.market)), weak_notional, "SELL")
-                cash_balance += weak_notional - switch_fee
-                daily_pnl -= switch_fee
+                switch_fee_native = estimate_fee(weak_market, weak_notional, "SELL")
+                weak_notional_usd = amount_to_usd(weak_market, weak_notional)
+                switch_fee_usd = amount_to_usd(weak_market, switch_fee_native)
+                cash_balance_usd += weak_notional_usd - switch_fee_usd
+                daily_pnl_usd -= switch_fee_usd
                 db.close_position(decision.switch_out_position_id)
 
         fill_price = proposal.entry_price
         fill_qty = decision.quantity
-        notional = fill_price * fill_qty
-        fee = estimate_fee(proposal.market, notional, proposal.action)
+        notional_native = fill_price * fill_qty
+        fee_native = estimate_fee(proposal.market, notional_native, proposal.action)
+        round_trip_cost_native = decision.round_trip_cost or estimate_round_trip_cost(
+            proposal.market, notional_native
+        )
 
         if live_armed:
             if proposal.market != "CRYPTO":
@@ -131,9 +153,13 @@ def execute_decision(
             )
             fill_price = float(order_resp.get("average") or order_resp.get("price") or fill_price)
             fill_qty = float(order_resp.get("filled") or fill_qty)
+            notional_native = fill_price * fill_qty
             fee_info = order_resp.get("fee") or {}
             if isinstance(fee_info, dict) and fee_info.get("cost") is not None:
-                fee = float(fee_info["cost"])
+                fee_native = float(fee_info["cost"])
+
+        notional_usd = amount_to_usd(proposal.market, notional_native)
+        fee_usd = amount_to_usd(proposal.market, fee_native)
 
         db.insert_position(
             {
@@ -158,19 +184,19 @@ def execute_decision(
                 "action": proposal.action,
                 "price": fill_price,
                 "quantity": fill_qty,
-                "fee": fee + switch_fee,
-                "pnl": switch_pnl - fee - switch_fee,
+                "fee": fee_native,
+                "pnl": round(switch_pnl_usd - fee_usd - switch_fee_usd, 4),
                 "risk_level": decision.risk_level,
                 "agent_reasoning": proposal.reasoning,
                 "mode": mode_label,
             }
         )
 
-        new_cash = max(0.0, cash_balance - (fill_price * fill_qty) - fee)
+        new_cash_usd = max(0.0, cash_balance_usd - notional_usd - fee_usd)
         db.update_bot_state(
             {
-                "cash_balance": round(new_cash, 4),
-                "daily_pnl": round(daily_pnl - fee, 4),
+                "cash_balance": round(new_cash_usd, 4),
+                "daily_pnl": round(daily_pnl_usd - fee_usd, 4),
                 "consecutive_errors": 0,
             }
         )
@@ -182,10 +208,14 @@ def execute_decision(
                 action=proposal.action,
                 price=fill_price,
                 quantity=fill_qty,
-                fee=fee,
+                fee=fee_native,
                 stop_loss=proposal.stop_loss,
                 reasoning=proposal.reasoning,
                 risk_level=decision.risk_level,
+                take_profit=proposal.take_profit,
+                round_trip_cost=round_trip_cost_native,
+                expected_rr=decision.expected_rr,
+                market=proposal.market,
             )
 
         return {
@@ -195,7 +225,10 @@ def execute_decision(
             "symbol": proposal.symbol,
             "price": fill_price,
             "quantity": fill_qty,
-            "fee": fee,
+            "fee": fee_native,
+            "fee_usd": round(fee_usd, 4),
+            "round_trip_cost": round_trip_cost_native,
+            "expected_rr": decision.expected_rr,
             "risk_level": decision.risk_level,
             "trade_record": trade_record,
         }

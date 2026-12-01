@@ -32,7 +32,7 @@ from src.agents.ml_monitor import get_model_health, log_prediction
 from src.connectors import crypto_market, indian_market
 from src.database import DatabaseClient, get_db
 from src.execution_engine import execute_decision
-from src.notifier import TelegramNotifier, get_notifier
+from src.notifier import TelegramNotifier, get_notifier, truncate_on_word_boundary
 from src.security_audit import redact_secrets, sanitize_exception
 from src.trade_guard import MarketSnapshot, evaluate_trade_guard
 
@@ -193,11 +193,12 @@ def propose_trade(
         take_profit = take_profit or config.round_price(current_price * 1.04)
 
     confidence = float(consensus.get("confidence", 0.0))
-    momentum_score = abs(float(consensus.get("consensus_score", 0.0)))
+    raw_weighted_score = float(consensus.get("consensus_score", 0.0))
+    momentum_score = abs(raw_weighted_score)
+    judge_summary = truncate_on_word_boundary(str(debate_result.get("judge_decision", "N/A")), max_len=160)
     reasoning = (
         f"Weighted Consensus: {consensus.get('strength', 'WEAK')} {action} "
-        f"(Score: {consensus.get('consensus_score', 0.0):.2f}) | "
-        f"Judge: {str(debate_result.get('judge_decision', 'N/A'))[:160]}"
+        f"(Score: {raw_weighted_score:.2f}) | Judge: {judge_summary}"
     )
 
     proposal_dict: dict[str, Any] = {
@@ -209,6 +210,7 @@ def propose_trade(
         "take_profit": config.round_price(take_profit),
         "confidence": max(0.0, min(1.0, confidence)),
         "momentum_score": round(momentum_score, 4),
+        "weighted_score": round(raw_weighted_score, 4),
         "reasoning": reasoning,
         "risk_level": "MEDIUM" if confidence < 0.3 else "LOW",
     }

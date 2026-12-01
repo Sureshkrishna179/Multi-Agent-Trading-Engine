@@ -15,14 +15,50 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from datetime import datetime, timezone
+from datetime import datetime, time, timezone
 from typing import Any, Literal
 
+import pytz
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from src import config
 from src.database import DatabaseClient
 from src.security_audit import redact_secrets
+
+IST = pytz.timezone("Asia/Kolkata")
+NSE_OPEN_TIME = time(9, 15)
+NSE_CLOSE_TIME = time(15, 10)
+_WEAK_SETUP_MARKERS = (
+    "zero confluence",
+    "zero conviction",
+    "no confluence",
+    "weak setup",
+)
+
+
+def to_ist(dt: datetime | None = None) -> datetime:
+    """Convert any datetime strictly into Asia/Kolkata (IST)."""
+    if dt is None:
+        return datetime.now(IST)
+    if dt.tzinfo is None:
+        return IST.localize(dt)
+    return dt.astimezone(IST)
+
+
+def is_nse_market_open(now_ist: datetime | None = None) -> bool:
+    """
+    Non-bypassable NSE equity market-hours and holiday gate in Asia/Kolkata:
+      - Monday–Friday only
+      - Strictly 09:15 <= time <= 15:10 IST (excludes pre-open & post-15:15 CAS)
+      - Blocks all configured NSE holidays (including 2026-12-25)
+    """
+    ist_dt = to_ist(now_ist)
+    if ist_dt.weekday() >= 5:
+        return False
+    if ist_dt.strftime("%Y-%m-%d") in config.get_nse_holidays():
+        return False
+    current_t = ist_dt.time()
+    return NSE_OPEN_TIME <= current_t <= NSE_CLOSE_TIME
 
 
 class TradeProposal(BaseModel):
@@ -36,6 +72,7 @@ class TradeProposal(BaseModel):
     take_profit: float
     confidence: float = Field(..., ge=0.0, le=1.0)
     momentum_score: float = 0.0
+    weighted_score: float | None = None
     reasoning: str = Field(..., min_length=1)
     risk_level: Literal["LOW", "MEDIUM", "HIGH"] = "LOW"
 
@@ -116,6 +153,8 @@ class GuardDecision(BaseModel):
     proposal: TradeProposal | None = None
     quantity: float = 0.0
     estimated_fee: float = 0.0
+    round_trip_cost: float = 0.0
+    expected_rr: float = 0.0
     risk_level: Literal["LOW", "MEDIUM", "HIGH"] = "LOW"
     idempotency_key: str = ""
     is_momentum_switch: bool = False
@@ -125,9 +164,10 @@ class GuardDecision(BaseModel):
 
 def estimate_fee(market: str, notional: float, side: str = "BUY") -> float:
     """
-    Calculate realistic trading fees:
-      - CRYPTO (Binance Spot): 0.1% per side.
-      - NSE (Indian Equities): brokerage + STT + exchange txn + GST + stamp duty.
+    Calculate single-side transaction fees in the asset's native currency:
+      - CRYPTO (Binance Spot): 0.1% per side (USDT).
+      - NSE (Indian Equity Delivery): brokerage + 0.1% STT + exchange + SEBI + GST
+        + 0.015% buy stamp duty + ₹18 flat DP charge on SELL (INR).
     """
     if notional <= 0:
         return 0.0
@@ -135,11 +175,64 @@ def estimate_fee(market: str, notional: float, side: str = "BUY") -> float:
         return round(notional * config.BINANCE_SPOT_FEE_PCT, 6)
 
     brokerage = min(20.0, notional * 0.0003)
-    stt = notional * 0.001  # 0.1% equity delivery STT estimate
+    stt = notional * 0.001  # 0.1% equity delivery STT each side
     exchange_txn = notional * 0.0000325
-    gst = 0.18 * (brokerage + exchange_txn)
-    stamp = notional * 0.00015 if side.upper() == "BUY" else 0.0
-    return round(brokerage + stt + exchange_txn + gst + stamp, 4)
+    sebi = notional * 0.000001
+    gst = 0.18 * (brokerage + exchange_txn + sebi)
+    is_buy = side.upper() == "BUY"
+    stamp = notional * 0.00015 if is_buy else 0.0
+    dp_charge = config.NSE_DP_CHARGE_INR if side.upper() == "SELL" else 0.0
+    return round(brokerage + stt + exchange_txn + sebi + gst + stamp + dp_charge, 4)
+
+
+def estimate_round_trip_cost(market: str, notional: float) -> float:
+    """
+    Estimate full round-trip cost (BUY + SELL + slippage buffer) in native currency:
+      - NSE delivery: BUY fee + SELL fee (incl. ₹18 DP charge, STT both sides, stamp duty, GST)
+      - CRYPTO spot: 0.1% BUY + 0.1% SELL + 0.1% slippage buffer
+    """
+    if notional <= 0:
+        return 0.0
+    if market == "CRYPTO":
+        buy_fee = estimate_fee("CRYPTO", notional, "BUY")
+        sell_fee = estimate_fee("CRYPTO", notional, "SELL")
+        slippage = notional * config.BINANCE_SLIPPAGE_PCT
+        return round(buy_fee + sell_fee + slippage, 6)
+    return round(
+        estimate_fee("NSE", notional, "BUY") + estimate_fee("NSE", notional, "SELL"),
+        4,
+    )
+
+
+def compute_risk_reward_ratio(proposal: TradeProposal) -> float:
+    """Return side-adjusted (reward / risk) ratio."""
+    if proposal.action == "BUY":
+        risk = proposal.entry_price - proposal.stop_loss
+        reward = proposal.take_profit - proposal.entry_price
+    elif proposal.action == "SELL":
+        risk = proposal.stop_loss - proposal.entry_price
+        reward = proposal.entry_price - proposal.take_profit
+    else:
+        return 0.0
+    if risk <= 0:
+        return 0.0
+    return round(reward / risk, 4)
+
+
+def amount_to_usd(market: str, amount: float) -> float:
+    """Convert native market currency (INR for NSE, USD for CRYPTO) to USD ledger units."""
+    if market == "NSE":
+        rate = max(1e-6, float(config.USD_INR_RATE))
+        return amount / rate
+    return amount
+
+
+def usd_to_market_amount(market: str, usd_amount: float) -> float:
+    """Convert USD ledger units to native market currency (INR for NSE, USD for CRYPTO)."""
+    if market == "NSE":
+        rate = max(1e-6, float(config.USD_INR_RATE))
+        return usd_amount * rate
+    return usd_amount
 
 
 def parse_proposal(raw_proposal: dict[str, Any] | str | TradeProposal) -> TradeProposal:
@@ -301,6 +394,19 @@ def evaluate_trade_guard(
             idempotency_key=idem_key,
         )
 
+    # 3b. Strict Non-Bypassable NSE Market-Hours & Holiday Guard (PAPER & LIVE)
+    if proposal.market == "NSE" and not is_nse_market_open(current_time):
+        ist_str = to_ist(current_time).strftime("%Y-%m-%d %H:%M IST")
+        return _reject_malfunction(
+            f"SKIPPED_MARKET_CLOSED: NSE equity market closed at {ist_str} "
+            "(allowed Mon-Fri 09:15-15:10 IST, excluding exchange holidays).",
+            proposal.symbol,
+            db,
+            notifier=None,
+            idempotency_key=idem_key,
+            severity="WARNING",
+        )
+
     # 4. Data Freshness & Price Sanity Validation
     if snapshot is None:
         return _reject_malfunction(
@@ -341,6 +447,71 @@ def evaluate_trade_guard(
             notifier=notifier,
             idempotency_key=idem_key,
         )
+
+    # 4b. Conviction Score & Confluence Quality Gate
+    conviction_score = (
+        abs(proposal.weighted_score)
+        if proposal.weighted_score is not None
+        else abs(proposal.momentum_score)
+    )
+    if conviction_score < config.MIN_CONVICTION_SCORE:
+        return _reject_malfunction(
+            f"Low conviction score ({conviction_score:.2f} < {config.MIN_CONVICTION_SCORE:.2f}) "
+            f"for {proposal.symbol}.",
+            proposal.symbol,
+            db,
+            notifier=None,
+            idempotency_key=idem_key,
+            severity="WARNING",
+        )
+
+    lower_reason = proposal.reasoning.lower()
+    if any(marker in lower_reason for marker in _WEAK_SETUP_MARKERS):
+        return _reject_malfunction(
+            f"Weak or zero-confluence setup flagged for {proposal.symbol}.",
+            proposal.symbol,
+            db,
+            notifier=None,
+            idempotency_key=idem_key,
+            severity="WARNING",
+        )
+
+    # 4c. Minimum Risk-Reward Ratio Gate
+    expected_rr = compute_risk_reward_ratio(proposal)
+    if expected_rr + 1e-9 < config.MIN_RISK_REWARD_RATIO:
+        return _reject_malfunction(
+            f"Risk-Reward ratio {expected_rr:.2f} below MIN_RISK_REWARD_RATIO "
+            f"{config.MIN_RISK_REWARD_RATIO:.2f} for {proposal.symbol}.",
+            proposal.symbol,
+            db,
+            notifier=None,
+            idempotency_key=idem_key,
+            severity="WARNING",
+        )
+
+    # 4d. Spot-Only Short Guard for CRYPTO
+    open_positions = db.get_open_positions()
+    if (
+        proposal.market == "CRYPTO"
+        and proposal.action == "SELL"
+        and not config.is_crypto_short_enabled()
+    ):
+        has_open_long = any(
+            str(p.get("symbol", "")).upper() == proposal.symbol.upper()
+            and str(p.get("side", "")).upper() == "BUY"
+            and str(p.get("status", "OPEN")).upper() == "OPEN"
+            for p in open_positions
+        )
+        if not has_open_long:
+            return _reject_malfunction(
+                f"Spot-only short guard blocked SELL for {proposal.symbol}: "
+                "no OPEN long position and ALLOW_CRYPTO_SHORT=NO.",
+                proposal.symbol,
+                db,
+                notifier=None,
+                idempotency_key=idem_key,
+                severity="WARNING",
+            )
 
     # 5. Idempotency Check (Duplicate / Retry Protection)
     if db.has_idempotency_key(idem_key):
@@ -389,7 +560,7 @@ def evaluate_trade_guard(
                 severity="WARNING",
             )
 
-    # 7. Capital & Position Size Cap (MAX_POSITION_SIZE_PCT)
+    # 7. Currency-Aware Capital & Position Size Cap (MAX_POSITION_SIZE_PCT)
     if cash_balance <= 0:
         return _reject_malfunction(
             "Insufficient cash balance (<= 0).",
@@ -400,11 +571,13 @@ def evaluate_trade_guard(
             severity="WARNING",
         )
 
-    max_order_value = cash_balance * config.MAX_POSITION_SIZE_PCT
+    max_order_value_native = usd_to_market_amount(
+        proposal.market, cash_balance * config.MAX_POSITION_SIZE_PCT
+    )
     if proposal.market == "CRYPTO":
-        quantity = round(max_order_value / proposal.entry_price, 6)
+        quantity = round(max_order_value_native / proposal.entry_price, 6)
     else:
-        quantity = float(int(max_order_value // proposal.entry_price))
+        quantity = float(int(max_order_value_native // proposal.entry_price))
 
     if quantity <= 0:
         return _reject_malfunction(
@@ -417,10 +590,37 @@ def evaluate_trade_guard(
         )
 
     order_notional = quantity * proposal.entry_price
+    if proposal.market == "NSE" and order_notional < config.MIN_NSE_ORDER_VALUE_INR:
+        return _reject_malfunction(
+            f"NSE order value ₹{order_notional:,.2f} below MIN_NSE_ORDER_VALUE_INR "
+            f"₹{config.MIN_NSE_ORDER_VALUE_INR:,.2f} for {proposal.symbol}.",
+            proposal.symbol,
+            db,
+            notifier=None,
+            idempotency_key=idem_key,
+            severity="WARNING",
+        )
+
     est_entry_fee = estimate_fee(proposal.market, order_notional, proposal.action)
+    round_trip_cost = estimate_round_trip_cost(proposal.market, order_notional)
+    expected_profit = abs(proposal.take_profit - proposal.entry_price) * quantity
+
+    # 7b. Fee-Protection Ratio Gate (Expected Profit >= 5x Round-Trip Cost)
+    if expected_profit + 1e-9 < (round_trip_cost * config.MIN_REWARD_TO_FEE_RATIO):
+        return _reject_malfunction(
+            f"Expected profit ({expected_profit:.4f}) below {config.MIN_REWARD_TO_FEE_RATIO:.1f}x "
+            f"round-trip cost ({round_trip_cost:.4f}) for {proposal.symbol}.",
+            proposal.symbol,
+            db,
+            notifier=None,
+            idempotency_key=idem_key,
+            severity="WARNING",
+        )
+
+    order_notional_usd = amount_to_usd(proposal.market, order_notional)
+    est_entry_fee_usd = amount_to_usd(proposal.market, est_entry_fee)
 
     # 8. Open Positions Cap & Momentum-Shift Fee Protection
-    open_positions = db.get_open_positions()
     risk_level = proposal.risk_level
     is_momentum_switch = False
     switch_out_id: str | None = None
@@ -430,9 +630,11 @@ def evaluate_trade_guard(
         weakest_score = float(weakest.get("momentum_score", 0.0))
         score_delta = proposal.momentum_score - weakest_score
 
+        weakest_market = str(weakest.get("market", proposal.market))
         weakest_notional = float(weakest.get("entry_price", 0.0)) * float(weakest.get("quantity", 0.0))
-        exit_fee_old = estimate_fee(str(weakest.get("market", proposal.market)), weakest_notional, "SELL")
-        round_trip_fee_pct = (exit_fee_old + est_entry_fee) / max(order_notional, 1e-9)
+        exit_fee_old = estimate_fee(weakest_market, weakest_notional, "SELL")
+        exit_fee_old_usd = amount_to_usd(weakest_market, exit_fee_old)
+        round_trip_fee_pct = (exit_fee_old_usd + est_entry_fee_usd) / max(order_notional_usd, 1e-9)
         expected_gain_pct = abs(proposal.take_profit - proposal.entry_price) / proposal.entry_price
 
         if score_delta < config.MOMENTUM_SWITCH_THRESHOLD or expected_gain_pct <= (round_trip_fee_pct * 3.0):
@@ -481,7 +683,7 @@ def evaluate_trade_guard(
                 f"(delta={score_delta:+.2f}, expected gain={expected_gain_pct:.2%}).",
             )
 
-    if cash_balance < (order_notional + est_entry_fee) and not is_momentum_switch:
+    if cash_balance < (order_notional_usd + est_entry_fee_usd) and not is_momentum_switch:
         return _reject_malfunction(
             "Insufficient available cash for order notional + estimated fee.",
             proposal.symbol,
@@ -498,6 +700,8 @@ def evaluate_trade_guard(
         proposal=proposal,
         quantity=quantity,
         estimated_fee=est_entry_fee,
+        round_trip_cost=round_trip_cost,
+        expected_rr=expected_rr,
         risk_level=risk_level,
         idempotency_key=idem_key,
         is_momentum_switch=is_momentum_switch,

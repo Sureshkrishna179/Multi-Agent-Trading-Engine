@@ -5,7 +5,9 @@ All credentials, risk limits, and feature flags are loaded strictly from
 environment variables via ``os.getenv()``.
 """
 
+import json
 import os
+from typing import Any
 
 from dotenv import load_dotenv
 
@@ -52,6 +54,58 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+def _env_list(name: str, default: list[str]) -> list[str]:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return list(default)
+    cleaned = raw.strip()
+    if cleaned.startswith("["):
+        try:
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, list):
+                return [str(item).strip() for item in parsed if str(item).strip()]
+        except json.JSONDecodeError:
+            pass
+    return [part.strip() for part in cleaned.split(",") if part.strip()]
+
+
+DEFAULT_NSE_HOLIDAYS: list[str] = [
+    "2026-01-26",
+    "2026-03-03",
+    "2026-03-26",
+    "2026-03-31",
+    "2026-04-03",
+    "2026-04-14",
+    "2026-05-01",
+    "2026-05-28",
+    "2026-06-26",
+    "2026-09-14",
+    "2026-10-02",
+    "2026-10-20",
+    "2026-11-10",
+    "2026-11-24",
+    "2026-12-25",
+]
+
+
+def _parse_holiday_set(value: Any) -> set[str]:
+    if isinstance(value, (set, list, tuple)):
+        return {str(item).strip() for item in value if str(item).strip()}
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if not cleaned:
+            return set()
+        if cleaned.startswith("["):
+            try:
+                parsed = json.loads(cleaned)
+                if isinstance(parsed, list):
+                    return {str(item).strip() for item in parsed if str(item).strip()}
+            except json.JSONDecodeError:
+                pass
+        return {part.strip() for part in cleaned.split(",") if part.strip()}
+    return set()
+
+
 # ── Credentials & Platform Secrets (Env-Only) ──────────────────
 GEMINI_API_KEY = _env_str("GEMINI_API_KEY", "")
 SUPABASE_URL = _env_str("SUPABASE_URL", "")
@@ -88,6 +142,10 @@ def reload_config() -> None:
     global MAX_TRADES_PER_DAY, MAX_TRADES_PER_HOUR
     global MOMENTUM_SWITCH_THRESHOLD, MAX_PRICE_STALENESS_SEC
     global CRYPTO_SCAN_INTERVAL_MIN, SYMBOL_COOLDOWN_SEC, MAX_PRICE_DEVIATION_PCT
+    global MIN_CONVICTION_SCORE, MIN_RISK_REWARD_RATIO, MIN_RISK_REWARD
+    global MIN_REWARD_TO_FEE_RATIO, MIN_NSE_ORDER_VALUE_INR
+    global ALLOW_CRYPTO_SHORT, USD_INR_RATE, NSE_DP_CHARGE_INR, BINANCE_SLIPPAGE_PCT
+    global NSE_HOLIDAYS
     global DEFAULT_CAPITAL_INR, DEFAULT_CAPITAL_USD, MAX_RISK_PER_TRADE, MAX_DAILY_DRAWDOWN
 
     GEMINI_API_KEY = _env_str("GEMINI_API_KEY", "")
@@ -114,6 +172,16 @@ def reload_config() -> None:
     CRYPTO_SCAN_INTERVAL_MIN = _env_int("CRYPTO_SCAN_INTERVAL_MIN", 30)
     SYMBOL_COOLDOWN_SEC = _env_int("SYMBOL_COOLDOWN_SEC", 1800)
     MAX_PRICE_DEVIATION_PCT = _env_float("MAX_PRICE_DEVIATION_PCT", 0.35)
+    MIN_CONVICTION_SCORE = _env_float("MIN_CONVICTION_SCORE", 0.30)
+    MIN_RISK_REWARD_RATIO = _env_float("MIN_RISK_REWARD_RATIO", 2.0)
+    MIN_RISK_REWARD = MIN_RISK_REWARD_RATIO
+    MIN_REWARD_TO_FEE_RATIO = _env_float("MIN_REWARD_TO_FEE_RATIO", 5.0)
+    MIN_NSE_ORDER_VALUE_INR = _env_float("MIN_NSE_ORDER_VALUE_INR", 5000.0)
+    ALLOW_CRYPTO_SHORT = _env_str("ALLOW_CRYPTO_SHORT", "NO").upper()
+    USD_INR_RATE = _env_float("USD_INR_RATE", 85.0)
+    NSE_DP_CHARGE_INR = _env_float("NSE_DP_CHARGE_INR", 18.0)
+    BINANCE_SLIPPAGE_PCT = _env_float("BINANCE_SLIPPAGE_PCT", 0.001)
+    NSE_HOLIDAYS = set(DEFAULT_NSE_HOLIDAYS) | set(_env_list("NSE_HOLIDAYS", []))
 
     DEFAULT_CAPITAL_INR = _env_float("DEFAULT_CAPITAL_INR", 100_000.0)
     DEFAULT_CAPITAL_USD = _env_float("DEFAULT_CAPITAL_USD", 10_000.0)
@@ -165,16 +233,43 @@ SYMBOL_COOLDOWN_SEC = _env_int("SYMBOL_COOLDOWN_SEC", 1800)
 MAX_PRICE_DEVIATION_PCT = _env_float("MAX_PRICE_DEVIATION_PCT", 0.35)
 CONSECUTIVE_ERROR_LIMIT = 3
 
+# ── Institutional Conviction, Fee & Market-Hours Gates ─────────
+MIN_CONVICTION_SCORE = _env_float("MIN_CONVICTION_SCORE", 0.30)
+MIN_RISK_REWARD_RATIO = _env_float("MIN_RISK_REWARD_RATIO", 2.0)
+MIN_REWARD_TO_FEE_RATIO = _env_float("MIN_REWARD_TO_FEE_RATIO", 5.0)
+MIN_NSE_ORDER_VALUE_INR = _env_float("MIN_NSE_ORDER_VALUE_INR", 5000.0)
+ALLOW_CRYPTO_SHORT = _env_str("ALLOW_CRYPTO_SHORT", "NO").upper()
+USD_INR_RATE = _env_float("USD_INR_RATE", 85.0)
+NSE_HOLIDAYS: set[str] = set(DEFAULT_NSE_HOLIDAYS) | set(_env_list("NSE_HOLIDAYS", []))
+
+
+def is_crypto_short_enabled() -> bool:
+    """Return True only when spot-shorting / futures shorting is explicitly enabled."""
+    val: Any = ALLOW_CRYPTO_SHORT
+    if isinstance(val, bool):
+        return val
+    return str(val).strip().upper() in ("YES", "TRUE", "1")
+
+
+def get_nse_holidays() -> set[str]:
+    """Return merged set of YYYY-MM-DD NSE holiday dates from defaults and env/config."""
+    configured = _parse_holiday_set(NSE_HOLIDAYS)
+    env_extra = _parse_holiday_set(os.getenv("NSE_HOLIDAYS", ""))
+    return configured | env_extra
+
+
 # ── Capital & Legacy Risk Parameters ───────────────────────────
 DEFAULT_CAPITAL_INR = _env_float("DEFAULT_CAPITAL_INR", 100_000.0)
 DEFAULT_CAPITAL_USD = _env_float("DEFAULT_CAPITAL_USD", 10_000.0)
 DEFAULT_PAPER_CASH = _env_float("DEFAULT_PAPER_CASH", 10_000.0)
 MAX_RISK_PER_TRADE = _env_float("MAX_RISK_PER_TRADE", 0.02)
-MIN_RISK_REWARD = 1.5
+MIN_RISK_REWARD = MIN_RISK_REWARD_RATIO
 MAX_DAILY_DRAWDOWN = MAX_DAILY_LOSS_PCT
 
 # ── Paper Fee Schedules ────────────────────────────────────────
 BINANCE_SPOT_FEE_PCT = 0.001  # 0.1% per side
+BINANCE_SLIPPAGE_PCT = _env_float("BINANCE_SLIPPAGE_PCT", 0.001)  # 0.1% slippage buffer
+NSE_DP_CHARGE_INR = _env_float("NSE_DP_CHARGE_INR", 18.0)  # Flat DP sell charge in INR
 
 # ── Technical Indicator Periods (Agent 1) ──────────────────────
 RSI_PERIOD = 14

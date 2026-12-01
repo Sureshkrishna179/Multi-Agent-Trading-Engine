@@ -22,6 +22,18 @@ from src.security_audit import redact_secrets
 logger = logging.getLogger(__name__)
 
 
+def truncate_on_word_boundary(text: str, max_len: int = 220) -> str:
+    """Trim rationale summaries cleanly at a word boundary without splitting words."""
+    normalized = " | ".join(line.strip() for line in str(text).splitlines() if line.strip())
+    if len(normalized) <= max_len:
+        return normalized
+    clipped = normalized[:max_len]
+    if not normalized[max_len].isspace() and " " in clipped:
+        clipped = clipped.rsplit(" ", 1)[0]
+    cleaned = clipped.rstrip(" ,;:|")
+    return f"{cleaned}..." if cleaned else f"{clipped}..."
+
+
 class TelegramNotifier:
     """Telegram Bot HTTP API sender with retries, explicit timeouts, and secret redaction."""
 
@@ -81,15 +93,32 @@ class TelegramNotifier:
         stop_loss: float,
         reasoning: str,
         risk_level: str = "LOW",
+        take_profit: float | None = None,
+        round_trip_cost: float | None = None,
+        expected_rr: float | None = None,
+        market: str = "",
     ) -> bool:
         """Send instant notification for an executed PAPER or LIVE trade."""
-        short_reason = " | ".join(line.strip() for line in str(reasoning).splitlines() if line.strip())[:220]
+        short_reason = truncate_on_word_boundary(str(reasoning), max_len=220)
         tag = f"[{mode.upper()}]"
         risk_banner = " | HIGH RISK" if risk_level == "HIGH" else ""
+        is_nse = market.upper() == "NSE" or symbol.upper().endswith(".NS")
+        cur = "₹" if is_nse else "$"
+
+        rr_val = expected_rr
+        if rr_val is None and take_profit is not None:
+            risk_dist = abs(float(price) - float(stop_loss))
+            if risk_dist > 0:
+                rr_val = abs(float(take_profit) - float(price)) / risk_dist
+        rr_text = f"{rr_val:.2f}x" if rr_val and rr_val > 0 else "N/A"
+        cost_val = round_trip_cost if round_trip_cost is not None else (float(fee) * 2.0)
+        cost_text = f"{cur}{cost_val:.2f}" if is_nse else f"{cur}{cost_val:.4f}"
+
         msg = (
             f"{tag} TRADE EXECUTED{risk_banner}\n"
             f"Asset: {symbol} | Side: {action}\n"
-            f"Price: {price} | Qty: {quantity} | Fee: {fee:.4f} | SL: {stop_loss}\n"
+            f"Price: {cur}{price} | Qty: {quantity} | SL: {cur}{stop_loss}\n"
+            f"Expected R:R: {rr_text} | Est. Round-Trip Cost: {cost_text}\n"
             f"Rationale: {short_reason}"
         )
         return self.send_raw(msg)
