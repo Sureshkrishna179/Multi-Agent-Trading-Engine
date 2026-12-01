@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 import app as gradio_app
-from src import config, execution_engine, security_audit
+from src import config, execution_engine, pipeline, security_audit
 from src.database import DatabaseClient
 from src.notifier import TelegramNotifier, truncate_on_word_boundary
 from src.scheduler import run_stock_scan_cycle
@@ -23,6 +23,7 @@ from src.trade_guard import (
     MarketSnapshot,
     evaluate_trade_guard,
     is_nse_market_open,
+    reset_feed_failure_streak,
 )
 
 
@@ -73,6 +74,10 @@ class _FakeQuery:
         self._filters.append(("gte", col, val))
         return self
 
+    def lte(self, col: str, val: Any) -> _FakeQuery:
+        self._filters.append(("lte", col, val))
+        return self
+
     def order(self, col: str, desc: bool = False) -> _FakeQuery:
         self._order_col = col
         self._order_desc = desc
@@ -91,6 +96,9 @@ class _FakeQuery:
                 return False
             if op == "gte":
                 if rv is None or str(rv) < str(val):
+                    return False
+            if op == "lte":
+                if rv is None or str(rv) > str(val):
                     return False
         return True
 
@@ -131,10 +139,12 @@ class _FakeQuery:
 
         if self._op == "upsert":
             rec = dict(self._payload)
+            key_field = "snapshot_date" if self._table == "daily_snapshots" else "id"
             for row in rows:
-                if row.get("id") == rec.get("id"):
+                if row.get(key_field) == rec.get(key_field) and rec.get(key_field) is not None:
                     row.update(rec)
                     return _FakeResp([dict(row)])
+            rec.setdefault("id", str(uuid.uuid4()))
             rows.append(rec)
             return _FakeResp([dict(rec)])
 
@@ -144,12 +154,14 @@ class _FakeQuery:
 class FakeSupabaseClient:
     """In-memory stand-in for supabase.Client for deterministic unit tests."""
 
-    def __init__(self, initial_cash: float = 10_000.0) -> None:
+    def __init__(self, initial_cash: float = 10_000.0, initial_cash_inr: float = 100_000.0) -> None:
         self.store: dict[str, list[dict[str, Any]]] = {
             "bot_state": [
                 {
                     "id": 1,
                     "cash_balance": initial_cash,
+                    "cash_balance_usdt": initial_cash,
+                    "cash_balance_inr": initial_cash_inr,
                     "daily_pnl": 0.0,
                     "consecutive_errors": 0,
                     "is_paused": False,
@@ -162,6 +174,8 @@ class FakeSupabaseClient:
             "positions": [],
             "trade_logs": [],
             "audit_logs": [],
+            "signal_outcomes": [],
+            "daily_snapshots": [],
         }
 
     def table(self, name: str) -> _FakeQuery:
@@ -222,7 +236,12 @@ def _reset_paper_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "MIN_NSE_ORDER_VALUE_INR", 5000.0)
     monkeypatch.setattr(config, "ALLOW_CRYPTO_SHORT", "NO")
     monkeypatch.setattr(config, "USD_INR_RATE", 85.0)
+    monkeypatch.setattr(config, "MAX_PRICE_DRIFT_PCT", 0.01)
+    monkeypatch.setattr(config, "NSE_CLOSE_CUTOFF_IST", "15:10")
+    monkeypatch.setattr(config, "DEFAULT_PAPER_CASH_INR", 100_000.0)
+    monkeypatch.setattr(config, "DEFAULT_PAPER_CASH_USDT", 10_000.0)
     monkeypatch.setattr(config, "NSE_HOLIDAYS", set(config.DEFAULT_NSE_HOLIDAYS))
+    reset_feed_failure_streak()
 
 
 # 1. Malformed JSON, missing stop-loss, or negative/NaN price
@@ -635,9 +654,10 @@ def test_nse_allowed_during_market_hours_with_inr_usd_conversion() -> None:
 
     exec_res = execution_engine.execute_decision(decision, db, notifier=notifier, now_utc=open_utc)
     assert exec_res["executed"] is True
-    # $10,000 * 15% = $1,500 budget (₹127,500) -> 127 shares * ₹1,000 = ₹127,000 (~$1,494.12 USD)
-    remaining_cash = fake_supa.store["bot_state"][0]["cash_balance"]
-    assert 8_400.0 < remaining_cash < 8_600.0
+    # Separate INR wallet deducted cleanly; USDT wallet remains completely untouched at $10,000
+    bot_row = fake_supa.store["bot_state"][0]
+    assert bot_row["cash_balance_inr"] < 100_000.0
+    assert bot_row["cash_balance_usdt"] == 10_000.0
     assert "Expected R:R:" in notifier.messages[-1]
     assert "Est. Round-Trip Cost: ₹" in notifier.messages[-1]
 
@@ -723,7 +743,7 @@ def test_fee_to_reward_and_min_rr_and_min_nse_order_rejected() -> None:
 
     # Tiny NSE order (< ₹5,000) rejected
     open_utc = IST.localize(datetime(2026, 12, 1, 10, 30)).astimezone(timezone.utc)
-    tiny_supa = FakeSupabaseClient(initial_cash=200.0)  # $200 * 15% * 85 = ₹2,550 < ₹5,000
+    tiny_supa = FakeSupabaseClient(initial_cash=10_000.0, initial_cash_inr=20_000.0)  # ₹20k * 15% = ₹3k < ₹5k
     tiny_db = DatabaseClient(client=tiny_supa)
     d_tiny = evaluate_trade_guard(
         _nse_proposal(entry=100.0, sl=95.0, tp=115.0),
@@ -798,3 +818,128 @@ def test_telegram_rationale_truncation_never_splits_words() -> None:
     last_word = without_ellipsis.split()[-1]
     assert last_word in long_text.split()
     assert not trimmed.endswith("convi...")
+
+
+# 13. Slow LLM Debate + Live Ticker Freshness & Drift Guard
+def test_slow_debate_passes_with_fresh_live_quote_and_blocks_excess_drift(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pandas as pd
+
+    fake_supa = FakeSupabaseClient()
+    db = DatabaseClient(client=fake_supa)
+    notifier = _DummyNotifier()
+
+    old_candle_ts = datetime.now(timezone.utc) - timedelta(seconds=200)
+    dummy_df = pd.DataFrame(
+        {
+            "open": [99.0, 99.5],
+            "high": [101.0, 101.0],
+            "low": [98.0, 99.0],
+            "close": [99.0, 100.0],
+            "volume": [100, 120],
+        }
+    )
+    stale_snap = MarketSnapshot(symbol="BTC/USDT", price=100.0, prev_close=99.0, timestamp_utc=old_candle_ts)
+
+    def _fake_propose(**_kwargs: Any) -> tuple[dict[str, Any], MarketSnapshot, dict[str, Any]]:
+        return (
+            {
+                "symbol": "BTC/USDT",
+                "market": "CRYPTO",
+                "action": "BUY",
+                "entry_price": 100.0,
+                "analysis_price": 100.0,
+                "stop_loss": 95.0,
+                "take_profit": 112.0,
+                "confidence": 0.85,
+                "momentum_score": 0.75,
+                "weighted_score": 0.75,
+                "reasoning": "Strong multi-agent consensus.",
+                "risk_level": "LOW",
+            },
+            stale_snap,
+            {"agent_votes": {"technical": "BUY"}},
+        )
+
+    monkeypatch.setattr(pipeline, "propose_trade", _fake_propose)
+
+    # Case A: Fresh live quote with 0.5% drift <= 1.0% passes despite 200s candle timestamp
+    monkeypatch.setattr(
+        pipeline,
+        "fetch_live_ticker",
+        lambda *_a, **_kw: {
+            "symbol": "BTC/USDT",
+            "market": "CRYPTO",
+            "live_price": 100.5,
+            "prev_close": 99.5,
+            "live_timestamp_utc": datetime.now(timezone.utc) - timedelta(seconds=2),
+            "source": "ccxt_live",
+        },
+    )
+    res_ok = pipeline.run_guarded_pipeline(
+        "BTC/USDT",
+        "crypto",
+        df=dummy_df,
+        db=db,
+        notifier=notifier,
+        idempotency_key="DRIFT-PASS",
+    )
+    assert res_ok["execution"]["executed"] is True
+
+    # Case B: Live quote moved +2.5% (> 1.0% drift) -> PRICE_DRIFT_EXCEEDED without CRITICAL spam
+    monkeypatch.setattr(
+        pipeline,
+        "fetch_live_ticker",
+        lambda *_a, **_kw: {
+            "symbol": "BTC/USDT",
+            "market": "CRYPTO",
+            "live_price": 102.5,
+            "prev_close": 100.0,
+            "live_timestamp_utc": datetime.now(timezone.utc) - timedelta(seconds=2),
+            "source": "ccxt_live",
+        },
+    )
+    res_drift = pipeline.run_guarded_pipeline(
+        "BTC/USDT",
+        "crypto",
+        df=dummy_df,
+        db=db,
+        notifier=notifier,
+        idempotency_key="DRIFT-FAIL",
+    )
+    assert res_drift["execution"]["executed"] is False
+    assert "PRICE_DRIFT_EXCEEDED" in res_drift["guard_decision"]["reason"]
+    assert fake_supa.store["audit_logs"][-1]["severity"] == "WARNING"
+
+
+# 14. Single Stale Quote Logs WARNING; 3 Consecutive Failures Fire [CRITICAL]
+def test_stale_price_suppresses_single_critical_and_alerts_on_third_consecutive() -> None:
+    fake_supa = FakeSupabaseClient()
+    db = DatabaseClient(client=fake_supa)
+    notifier = _DummyNotifier()
+
+    for idx in range(1, 4):
+        sym = f"COIN{idx}/USDT"
+        stale = MarketSnapshot(
+            symbol=sym,
+            price=100.0,
+            prev_close=99.0,
+            timestamp_utc=datetime.now(timezone.utc) - timedelta(seconds=config.MAX_PRICE_STALENESS_SEC + 30),
+        )
+        d = evaluate_trade_guard(
+            _valid_proposal(symbol=sym),
+            stale,
+            db,
+            notifier=notifier,
+            idempotency_key=f"STK-{idx}",
+        )
+        assert d.approved is False
+        last_audit = fake_supa.store["audit_logs"][-1]
+        if idx < 3:
+            assert last_audit["severity"] == "WARNING"
+            assert notifier.messages == []
+        else:
+            assert last_audit["severity"] == "CRITICAL"
+            assert len(notifier.messages) == 1
+            assert "[CRITICAL]" in notifier.messages[0]

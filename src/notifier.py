@@ -82,6 +82,33 @@ class TelegramNotifier:
                 time.sleep(0.5 * attempt)
         return False
 
+    def send_photo(self, photo_bytes: bytes, caption: str = "") -> bool:
+        """Send an in-memory PNG image with secret-sanitized caption via Telegram sendPhoto."""
+        safe_caption = redact_secrets(caption)[:1024]
+        if not self.is_configured():
+            logger.info("Telegram not configured; suppressed photo alert: %s", safe_caption[:120])
+            return False
+
+        url = f"https://api.telegram.org/bot{self.bot_token}/sendPhoto"
+        data = {"chat_id": self.chat_id, "caption": safe_caption}
+
+        for attempt in range(1, self.max_retries + 1):
+            try:
+                files = {"photo": ("weekly_equity.png", photo_bytes, "image/png")}
+                resp = requests.post(url, data=data, files=files, timeout=max(self.timeout, 15.0))
+                if resp.status_code == 200:
+                    return True
+                logger.warning("Telegram sendPhoto HTTP %s on attempt %s", resp.status_code, attempt)
+            except requests.RequestException as exc:
+                logger.warning(
+                    "Telegram sendPhoto error on attempt %s: %s",
+                    attempt,
+                    redact_secrets(str(exc)),
+                )
+            if attempt < self.max_retries:
+                time.sleep(0.5 * attempt)
+        return False
+
     def notify_trade_executed(
         self,
         mode: str,
@@ -153,17 +180,42 @@ class TelegramNotifier:
         daily_pnl: float,
         rejected_count: int,
         audit_status: str,
+        cash_balance_inr: float | None = None,
+        cash_balance_usdt: float | None = None,
+        near_misses: list[dict[str, Any]] | None = None,
+        guardrail_roi: dict[str, Any] | None = None,
     ) -> bool:
-        """Send once-daily 15:45 IST portfolio & health summary."""
+        """Send once-daily 15:45 IST portfolio, Near-Miss radar & Guardrail ROI summary."""
         pos_lines = ", ".join(f"{p.get('symbol')}({p.get('side')})" for p in open_positions[:10]) or "None"
-        msg = (
-            "[DAILY SUMMARY - 15:45 IST]\n"
-            f"Open Positions ({len(open_positions)}): {pos_lines}\n"
-            f"Daily PnL: {daily_pnl:+.2f}\n"
-            f"Rejected Trades Today: {rejected_count}\n"
-            f"Security Audit Status: {audit_status}"
-        )
-        return self.send_raw(msg)
+        lines = [
+            "[DAILY SUMMARY - 15:45 IST]",
+            f"Open Positions ({len(open_positions)}): {pos_lines}",
+        ]
+        if cash_balance_inr is not None or cash_balance_usdt is not None:
+            inr_txt = f"₹{float(cash_balance_inr or 0.0):,.2f}"
+            usdt_txt = f"${float(cash_balance_usdt or 0.0):,.2f}"
+            lines.append(f"Wallets: INR {inr_txt} | USDT {usdt_txt}")
+        lines.append(f"Daily PnL: {daily_pnl:+.2f}")
+        lines.append(f"Rejected Trades Today: {rejected_count}")
+
+        if near_misses:
+            nm_parts = [
+                f"{m.get('symbol')} ({float(m.get('conviction_score', 0.0)):.2f})"
+                for m in near_misses[:2]
+            ]
+            lines.append(f"Top Near-Miss Setups: {', '.join(nm_parts)}")
+
+        if guardrail_roi:
+            avoided_inr = float(guardrail_roi.get("avoided_inr", 0.0))
+            avoided_usdt = float(guardrail_roi.get("avoided_usdt", 0.0))
+            checked = int(guardrail_roi.get("checked_count", 0))
+            lines.append(
+                f"Guardrail ROI ({checked} checked): "
+                f"₹{avoided_inr:+,.2f} / ${avoided_usdt:+,.2f} Losses & Fees Avoided"
+            )
+
+        lines.append(f"Security Audit Status: {audit_status}")
+        return self.send_raw("\n".join(lines))
 
 
 _DEFAULT_NOTIFIER = TelegramNotifier()

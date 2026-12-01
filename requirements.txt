@@ -8,6 +8,8 @@ supabase
 apscheduler
 pytz
 requests
+matplotlib
+pillow
 
 # --- Market Data Feeds ---
 yfinance

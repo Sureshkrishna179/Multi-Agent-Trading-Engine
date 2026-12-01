@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import threading
 from datetime import datetime, time, timezone
 from typing import Any, Literal
 
@@ -28,12 +29,37 @@ from src.security_audit import redact_secrets
 IST = pytz.timezone("Asia/Kolkata")
 NSE_OPEN_TIME = time(9, 15)
 NSE_CLOSE_TIME = time(15, 10)
+_FEED_LOCK = threading.Lock()
+_FEED_FAILURE_STREAK = 0
 _WEAK_SETUP_MARKERS = (
     "zero confluence",
     "zero conviction",
     "no confluence",
     "weak setup",
 )
+
+
+def reset_feed_failure_streak() -> None:
+    """Reset the consecutive stale/unreachable feed failure counter."""
+    global _FEED_FAILURE_STREAK
+    with _FEED_LOCK:
+        _FEED_FAILURE_STREAK = 0
+
+
+def get_feed_failure_streak() -> int:
+    """Return current consecutive stale/unreachable feed failure count."""
+    with _FEED_LOCK:
+        return _FEED_FAILURE_STREAK
+
+
+def get_nse_close_time() -> time:
+    """Parse configurable NSE_CLOSE_CUTOFF_IST (e.g. '15:10' or '15:25')."""
+    raw = str(getattr(config, "NSE_CLOSE_CUTOFF_IST", "15:10")).strip()
+    try:
+        hh_str, mm_str = raw.split(":", 1)
+        return time(int(hh_str), int(mm_str))
+    except Exception:
+        return NSE_CLOSE_TIME
 
 
 def to_ist(dt: datetime | None = None) -> datetime:
@@ -49,7 +75,7 @@ def is_nse_market_open(now_ist: datetime | None = None) -> bool:
     """
     Non-bypassable NSE equity market-hours and holiday gate in Asia/Kolkata:
       - Monday–Friday only
-      - Strictly 09:15 <= time <= 15:10 IST (excludes pre-open & post-15:15 CAS)
+      - Strictly 09:15 <= time <= NSE_CLOSE_CUTOFF_IST (default 15:10 IST)
       - Blocks all configured NSE holidays (including 2026-12-25)
     """
     ist_dt = to_ist(now_ist)
@@ -58,7 +84,7 @@ def is_nse_market_open(now_ist: datetime | None = None) -> bool:
     if ist_dt.strftime("%Y-%m-%d") in config.get_nse_holidays():
         return False
     current_t = ist_dt.time()
-    return NSE_OPEN_TIME <= current_t <= NSE_CLOSE_TIME
+    return NSE_OPEN_TIME <= current_t <= get_nse_close_time()
 
 
 class TradeProposal(BaseModel):
@@ -73,6 +99,7 @@ class TradeProposal(BaseModel):
     confidence: float = Field(..., ge=0.0, le=1.0)
     momentum_score: float = 0.0
     weighted_score: float | None = None
+    analysis_price: float | None = None
     reasoning: str = Field(..., min_length=1)
     risk_level: Literal["LOW", "MEDIUM", "HIGH"] = "LOW"
 
@@ -127,6 +154,20 @@ class MarketSnapshot(BaseModel):
     price: float
     prev_close: float
     timestamp_utc: datetime
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_live_aliases(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            normalized = dict(data)
+            if "price" not in normalized and "live_price" in normalized:
+                normalized["price"] = normalized["live_price"]
+            if "timestamp_utc" not in normalized and "live_timestamp_utc" in normalized:
+                normalized["timestamp_utc"] = normalized["live_timestamp_utc"]
+            if "prev_close" not in normalized and "price" in normalized:
+                normalized["prev_close"] = normalized["price"]
+            return normalized
+        return data
 
     @field_validator("price", "prev_close")
     @classmethod
@@ -291,6 +332,36 @@ def _reject_malfunction(
     )
 
 
+def record_feed_failure(
+    reason: str,
+    symbol: str | None,
+    db: DatabaseClient,
+    notifier: Any = None,
+    idempotency_key: str = "",
+) -> GuardDecision:
+    """
+    Record a stale or unreachable market quote without spamming Telegram on single hiccups.
+    Logs WARNING for failures 1-2; triggers [CRITICAL] Telegram alert only when >=3
+    consecutive symbols fail (real network/feed outage).
+    """
+    global _FEED_FAILURE_STREAK
+    with _FEED_LOCK:
+        _FEED_FAILURE_STREAK += 1
+        streak = _FEED_FAILURE_STREAK
+
+    is_outage = streak >= 3
+    severity = "CRITICAL" if is_outage else "WARNING"
+    full_reason = f"{reason} (consecutive feed failures: {streak})"
+    return _reject_malfunction(
+        full_reason,
+        symbol,
+        db,
+        notifier=notifier if is_outage else None,
+        idempotency_key=idempotency_key,
+        severity=severity,
+    )
+
+
 def evaluate_trade_guard(
     raw_proposal: dict[str, Any] | str | TradeProposal,
     snapshot: MarketSnapshot | dict[str, Any] | None,
@@ -334,14 +405,16 @@ def evaluate_trade_guard(
             severity="WARNING",
         )
 
-    cash_balance = float(bot_state.get("cash_balance", 0.0))
+    cash_inr = float(bot_state.get("cash_balance_inr", config.DEFAULT_PAPER_CASH_INR))
+    cash_usdt = float(bot_state.get("cash_balance_usdt", bot_state.get("cash_balance", config.DEFAULT_PAPER_CASH_USDT)))
+    total_equity_usd = cash_usdt + (cash_inr / max(1e-6, float(config.USD_INR_RATE)))
     daily_pnl = float(bot_state.get("daily_pnl", 0.0))
     consecutive_errors = int(bot_state.get("consecutive_errors", 0))
 
     # 2. Circuit Breaker: Daily Loss & Consecutive Error Limit
     total_daily_pnl = daily_pnl + float(unrealized_pnl)
-    if cash_balance > 0 and total_daily_pnl < 0:
-        loss_pct = abs(total_daily_pnl) / cash_balance
+    if total_equity_usd > 0 and total_daily_pnl < 0:
+        loss_pct = abs(total_daily_pnl) / total_equity_usd
         if loss_pct >= config.MAX_DAILY_LOSS_PCT:
             halt_msg = (
                 f"Daily loss {loss_pct:.2%} breached limit {config.MAX_DAILY_LOSS_PCT:.2%}. "
@@ -407,9 +480,9 @@ def evaluate_trade_guard(
             severity="WARNING",
         )
 
-    # 4. Data Freshness & Price Sanity Validation
+    # 4. Data Freshness, Price-Drift & Sanity Validation
     if snapshot is None:
-        return _reject_malfunction(
+        return record_feed_failure(
             "Missing market snapshot — fail-closed abort.",
             proposal.symbol,
             db,
@@ -420,7 +493,7 @@ def evaluate_trade_guard(
     try:
         snap = snapshot if isinstance(snapshot, MarketSnapshot) else MarketSnapshot.model_validate(snapshot)
     except Exception as exc:
-        return _reject_malfunction(
+        return record_feed_failure(
             f"Invalid market price snapshot: {exc}",
             proposal.symbol,
             db,
@@ -430,13 +503,30 @@ def evaluate_trade_guard(
 
     age_sec = (current_time - snap.timestamp_utc).total_seconds()
     if age_sec > config.MAX_PRICE_STALENESS_SEC:
-        return _reject_malfunction(
+        return record_feed_failure(
             f"Stale market price for {proposal.symbol}: age {age_sec:.0f}s > {config.MAX_PRICE_STALENESS_SEC}s.",
             proposal.symbol,
             db,
             notifier=notifier,
             idempotency_key=idem_key,
         )
+
+    reset_feed_failure_streak()
+
+    ref_analysis_price = proposal.analysis_price if proposal.analysis_price is not None else proposal.entry_price
+    if ref_analysis_price > 0:
+        drift_pct = abs(snap.price - ref_analysis_price) / ref_analysis_price
+        if drift_pct > config.MAX_PRICE_DRIFT_PCT:
+            return _reject_malfunction(
+                f"PRICE_DRIFT_EXCEEDED: live price {snap.price} drifted {drift_pct:.2%} "
+                f"from analysis price {ref_analysis_price} (> {config.MAX_PRICE_DRIFT_PCT:.2%}) "
+                f"for {proposal.symbol}.",
+                proposal.symbol,
+                db,
+                notifier=None,
+                idempotency_key=idem_key,
+                severity="WARNING",
+            )
 
     deviation_pct = abs(snap.price - snap.prev_close) / snap.prev_close
     if deviation_pct > config.MAX_PRICE_DEVIATION_PCT:
@@ -560,10 +650,12 @@ def evaluate_trade_guard(
                 severity="WARNING",
             )
 
-    # 7. Currency-Aware Capital & Position Size Cap (MAX_POSITION_SIZE_PCT)
-    if cash_balance <= 0:
+    # 7. Currency-Separated Wallet Capital & Position Size Cap (INR for NSE, USDT for CRYPTO)
+    wallet_cash = cash_inr if proposal.market == "NSE" else cash_usdt
+    currency_label = "INR" if proposal.market == "NSE" else "USDT"
+    if wallet_cash <= 0:
         return _reject_malfunction(
-            "Insufficient cash balance (<= 0).",
+            f"Insufficient {currency_label} cash balance (<= 0).",
             proposal.symbol,
             db,
             notifier=None,
@@ -571,9 +663,7 @@ def evaluate_trade_guard(
             severity="WARNING",
         )
 
-    max_order_value_native = usd_to_market_amount(
-        proposal.market, cash_balance * config.MAX_POSITION_SIZE_PCT
-    )
+    max_order_value_native = wallet_cash * config.MAX_POSITION_SIZE_PCT
     if proposal.market == "CRYPTO":
         quantity = round(max_order_value_native / proposal.entry_price, 6)
     else:
@@ -683,9 +773,9 @@ def evaluate_trade_guard(
                 f"(delta={score_delta:+.2f}, expected gain={expected_gain_pct:.2%}).",
             )
 
-    if cash_balance < (order_notional_usd + est_entry_fee_usd) and not is_momentum_switch:
+    if wallet_cash < (order_notional + est_entry_fee) and not is_momentum_switch:
         return _reject_malfunction(
-            "Insufficient available cash for order notional + estimated fee.",
+            f"Insufficient available {currency_label} cash for order notional + estimated fee.",
             proposal.symbol,
             db,
             notifier=None,

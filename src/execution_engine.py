@@ -112,7 +112,10 @@ def execute_decision(
     mode_label = "LIVE" if live_armed else "PAPER"
 
     try:
-        cash_balance_usd = float(bot_state.get("cash_balance", config.DEFAULT_PAPER_CASH))
+        cash_inr = float(bot_state.get("cash_balance_inr", config.DEFAULT_PAPER_CASH_INR))
+        cash_usdt = float(
+            bot_state.get("cash_balance_usdt", bot_state.get("cash_balance", config.DEFAULT_PAPER_CASH_USDT))
+        )
         daily_pnl_usd = float(bot_state.get("daily_pnl", 0.0))
 
         # Handle approved mid-cycle momentum switch first (close weakest position)
@@ -125,12 +128,15 @@ def execute_decision(
                 None,
             )
             if weakest is not None:
-                weak_market = str(weakest.get("market", proposal.market))
+                weak_market = str(weakest.get("market", proposal.market)).upper()
                 weak_notional = float(weakest.get("entry_price", 0.0)) * float(weakest.get("quantity", 0.0))
                 switch_fee_native = estimate_fee(weak_market, weak_notional, "SELL")
-                weak_notional_usd = amount_to_usd(weak_market, weak_notional)
+                net_proceeds_native = weak_notional - switch_fee_native
+                if weak_market == "NSE":
+                    cash_inr += net_proceeds_native
+                else:
+                    cash_usdt += net_proceeds_native
                 switch_fee_usd = amount_to_usd(weak_market, switch_fee_native)
-                cash_balance_usd += weak_notional_usd - switch_fee_usd
                 daily_pnl_usd -= switch_fee_usd
                 db.close_position(decision.switch_out_position_id)
 
@@ -158,7 +164,6 @@ def execute_decision(
             if isinstance(fee_info, dict) and fee_info.get("cost") is not None:
                 fee_native = float(fee_info["cost"])
 
-        notional_usd = amount_to_usd(proposal.market, notional_native)
         fee_usd = amount_to_usd(proposal.market, fee_native)
 
         db.insert_position(
@@ -192,10 +197,18 @@ def execute_decision(
             }
         )
 
-        new_cash_usd = max(0.0, cash_balance_usd - notional_usd - fee_usd)
+        if proposal.market == "NSE":
+            new_cash_inr = max(0.0, cash_inr - notional_native - fee_native)
+            new_cash_usdt = max(0.0, cash_usdt)
+        else:
+            new_cash_inr = max(0.0, cash_inr)
+            new_cash_usdt = max(0.0, cash_usdt - notional_native - fee_native)
+
         db.update_bot_state(
             {
-                "cash_balance": round(new_cash_usd, 4),
+                "cash_balance": round(new_cash_usdt, 4),
+                "cash_balance_inr": round(new_cash_inr, 2),
+                "cash_balance_usdt": round(new_cash_usdt, 4),
                 "daily_pnl": round(daily_pnl_usd - fee_usd, 4),
                 "consecutive_errors": 0,
             }

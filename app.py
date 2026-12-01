@@ -14,10 +14,13 @@ Exposes:
 from __future__ import annotations
 
 import hmac
+import io
 import os
 import sys
 from pathlib import Path
 from typing import Any
+
+from PIL import Image
 
 try:
     import spaces  # type: ignore[import-not-found]
@@ -39,10 +42,13 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from src import config
+from src.analytics.guardrail_roi import get_guardrail_roi_summary
+from src.analytics.weekly_report import compute_quant_scorecard, render_equity_chart_png
 from src.database import DatabaseClient, get_db
 from src.notifier import TelegramNotifier, get_notifier
 from src.scheduler import get_scheduler_status, run_crypto_scan_cycle, run_stock_scan_cycle, start_scheduler
 from src.security_audit import get_last_audit_report, redact_secrets, run_startup_audit
+from src.telegram_commands import start_telegram_command_listener
 
 _RUNTIME_INITIALIZED = False
 
@@ -61,12 +67,13 @@ def initialize_runtime(
     db: DatabaseClient | None = None,
     notifier: TelegramNotifier | None = None,
 ) -> dict[str, Any]:
-    """Run startup security audit and start the APScheduler background worker once."""
+    """Run startup security audit and start APScheduler & read-only Telegram command polling."""
     global _RUNTIME_INITIALIZED
     active_db = db or get_db()
     active_notifier = notifier or get_notifier()
     audit_report = run_startup_audit(db=active_db, notifier=active_notifier)
     start_scheduler()
+    start_telegram_command_listener()
     _RUNTIME_INITIALIZED = True
     return audit_report
 
@@ -90,14 +97,16 @@ def fetch_dashboard_snapshot(db: DatabaseClient | None = None) -> tuple[Any, ...
     double_lock = "ARMED" if config.is_live_trading_enabled() else "LOCKED (PAPER)"
     paused = bool(state.get("is_paused", False))
     pause_reason = state.get("pause_reason") or ("Paused" if paused else "Active — Scanning")
-    cash_bal = float(state.get("cash_balance", 0.0))
+    cash_inr = float(state.get("cash_balance_inr", config.DEFAULT_PAPER_CASH_INR))
+    cash_usdt = float(state.get("cash_balance_usdt", state.get("cash_balance", config.DEFAULT_PAPER_CASH_USDT)))
     daily_pnl = float(state.get("daily_pnl", 0.0))
     db_healthy = bool(state.get("db_healthy", False))
 
     status_md = (
         f"### Mode: `{mode_str}` (`{double_lock}`) | "
         f"Status: **{'PAUSED ⛔' if paused else 'RUNNING 🟢'}** | "
-        f"Cash: `${cash_bal:,.2f}` | Daily PnL: `${daily_pnl:+,.2f}`\n\n"
+        f"INR Wallet: `₹{cash_inr:,.2f}` | USDT Wallet: `${cash_usdt:,.2f}` | "
+        f"Daily PnL: `${daily_pnl:+,.2f}`\n\n"
         f"**Supabase:** `{'CONNECTED' if db_healthy else 'DISCONNECTED (FAIL-CLOSED)'}` | "
         f"**Scheduler:** `{'RUNNING' if sched.get('running') else 'STANDBY'}` | "
         f"**Reason:** {redact_secrets(pause_reason)}"
@@ -108,8 +117,23 @@ def fetch_dashboard_snapshot(db: DatabaseClient | None = None) -> tuple[Any, ...
         pos_rows = active_db.get_open_positions()
         trade_rows = active_db.get_recent_trade_logs(limit=25)
         audit_rows = active_db.get_recent_audit_logs(limit=25)
+        snapshots = active_db.get_daily_snapshots(limit=90)
+        scorecard = compute_quant_scorecard(active_db)
+        roi_summary = get_guardrail_roi_summary(active_db)
+        near_miss_rows = roi_summary.get("top_near_misses") or []
     else:
-        pos_rows, trade_rows, audit_rows = [], [], []
+        pos_rows, trade_rows, audit_rows, snapshots, near_miss_rows = [], [], [], [], []
+        scorecard = {
+            "trade_count": 0,
+            "win_rate_pct": 0.0,
+            "max_drawdown_pct": 0.0,
+            "profit_factor": 0.0,
+            "sharpe_ratio": 0.0,
+            "fee_drag_pct": 0.0,
+            "guardrail_roi_inr": 0.0,
+            "guardrail_roi_usdt": 0.0,
+            "per_agent_hit_rate": {},
+        }
 
     pos_df = pd.DataFrame(pos_rows) if pos_rows else pd.DataFrame(
         columns=[
@@ -126,12 +150,34 @@ def fetch_dashboard_snapshot(db: DatabaseClient | None = None) -> tuple[Any, ...
     audit_df = pd.DataFrame(audit_rows) if audit_rows else pd.DataFrame(
         columns=["created_at", "event_type", "severity", "symbol", "details"]
     )
+    near_miss_df = pd.DataFrame(near_miss_rows) if near_miss_rows else pd.DataFrame(
+        columns=[
+            "created_at", "symbol", "market", "proposed_side",
+            "conviction_score", "outcome_type", "block_reason", "avoided_pnl_with_fees",
+        ]
+    )
 
-    return status_md, audit_md, pos_df, trade_df, audit_df
+    hits = scorecard.get("per_agent_hit_rate") or {}
+    hits_str = ", ".join(f"`{k}: {v:.1f}%`" for k, v in hits.items()) if hits else "_Collecting 24h outcomes_"
+    metrics_md = (
+        f"### Quant Metrics Summary\n"
+        f"- **Trades:** `{scorecard['trade_count']}` | **Win Rate:** `{scorecard['win_rate_pct']:.1f}%` | "
+        f"**Max Drawdown:** `{scorecard['max_drawdown_pct']:.2f}%`\n"
+        f"- **Profit Factor:** `{scorecard['profit_factor']}` | **Sharpe:** `{scorecard['sharpe_ratio']}` | "
+        f"**Fee Drag:** `{scorecard['fee_drag_pct']:.3f}%`\n"
+        f"- **Guardrail ROI (Avoided):** `₹{scorecard['guardrail_roi_inr']:+,.2f}` / "
+        f"`${scorecard['guardrail_roi_usdt']:+,.2f}`\n"
+        f"- **Per-Agent Hit Rate:** {hits_str}"
+    )
+
+    chart_bytes = render_equity_chart_png(snapshots)
+    chart_img = Image.open(io.BytesIO(chart_bytes))
+
+    return status_md, audit_md, pos_df, trade_df, audit_df, chart_img, metrics_md, near_miss_df
 
 
 @spaces.GPU
-def handle_stock_scan(pin: str) -> tuple[str, Any, Any, Any, Any, Any]:
+def handle_stock_scan(pin: str) -> tuple[Any, ...]:
     ok, msg = verify_dashboard_pin(pin)
     if not ok:
         return f"⛔ {msg}", *fetch_dashboard_snapshot()
@@ -139,7 +185,7 @@ def handle_stock_scan(pin: str) -> tuple[str, Any, Any, Any, Any, Any]:
     return f"Stock Scan Result: {res}", *fetch_dashboard_snapshot()
 
 
-def handle_crypto_scan(pin: str) -> tuple[str, Any, Any, Any, Any, Any]:
+def handle_crypto_scan(pin: str) -> tuple[Any, ...]:
     ok, msg = verify_dashboard_pin(pin)
     if not ok:
         return f"⛔ {msg}", *fetch_dashboard_snapshot()
@@ -147,7 +193,7 @@ def handle_crypto_scan(pin: str) -> tuple[str, Any, Any, Any, Any, Any]:
     return f"Crypto Scan Result: {res}", *fetch_dashboard_snapshot()
 
 
-def handle_test_telegram(pin: str) -> tuple[str, Any, Any, Any, Any, Any]:
+def handle_test_telegram(pin: str) -> tuple[Any, ...]:
     ok, msg = verify_dashboard_pin(pin)
     if not ok:
         return f"⛔ {msg}", *fetch_dashboard_snapshot()
@@ -156,7 +202,7 @@ def handle_test_telegram(pin: str) -> tuple[str, Any, Any, Any, Any, Any]:
     return status, *fetch_dashboard_snapshot()
 
 
-def handle_kill_switch(pin: str, action: str) -> tuple[str, Any, Any, Any, Any, Any]:
+def handle_kill_switch(pin: str, action: str) -> tuple[Any, ...]:
     ok, msg = verify_dashboard_pin(pin)
     db = get_db()
     if not ok:
@@ -208,8 +254,22 @@ def create_app() -> gr.Blocks:
                 trades_table = gr.Dataframe(interactive=False, wrap=True)
             with gr.Tab("Recent Audit Logs"):
                 audits_table = gr.Dataframe(interactive=False, wrap=True)
+            with gr.Tab("Analytics & Research"):
+                equity_chart = gr.Image(label="Equity Curve vs Benchmarks (Nifty 50 & BTC)", interactive=False)
+                metrics_md_box = gr.Markdown()
+                gr.Markdown("#### Near-Miss Watchlist Radar (`signal_outcomes`)")
+                near_miss_table = gr.Dataframe(interactive=False, wrap=True)
 
-        outputs = [status_box, audit_box, positions_table, trades_table, audits_table]
+        outputs = [
+            status_box,
+            audit_box,
+            positions_table,
+            trades_table,
+            audits_table,
+            equity_chart,
+            metrics_md_box,
+            near_miss_table,
+        ]
 
         demo.load(fn=fetch_dashboard_snapshot, outputs=outputs)
         refresh_btn.click(fn=fetch_dashboard_snapshot, outputs=outputs)

@@ -70,27 +70,30 @@ class DatabaseClient:
                 self._client = create_client(config.SUPABASE_URL, config.SUPABASE_KEY)
         return self._client
 
-    def _execute_with_retry(self, op_name: str, fn: Any) -> Any:
+    def _execute_with_retry(self, op_name: str, fn: Any, critical: bool = True) -> Any:
         last_exc: Exception | None = None
-        for attempt in range(1, self._max_retries + 1):
+        attempts = self._max_retries if critical else 1
+        for attempt in range(1, attempts + 1):
             try:
                 client = self._get_client()
                 result = fn(client)
-                self._fail_closed = False
-                self._fail_reason = ""
+                if critical:
+                    self._fail_closed = False
+                    self._fail_reason = ""
                 return result
             except DatabaseUnavailableError as exc:
                 last_exc = exc
                 break
             except Exception as exc:
                 last_exc = exc
-                if attempt < self._max_retries:
+                if attempt < attempts:
                     time.sleep(self._retry_delay * attempt)
 
         reason = redact_secrets(f"Supabase error during {op_name}: {last_exc}")
-        self._fail_closed = True
-        self._fail_reason = reason
-        logger.error(reason)
+        if critical:
+            self._fail_closed = True
+            self._fail_reason = reason
+            logger.error(reason)
         raise DatabaseUnavailableError(reason) from last_exc
 
     def get_bot_state(self) -> dict[str, Any]:
@@ -103,7 +106,9 @@ class DatabaseClient:
             self._fail_reason = "Supabase not configured — trading paused fail-closed."
             return {
                 "id": 1,
-                "cash_balance": config.DEFAULT_PAPER_CASH,
+                "cash_balance": config.DEFAULT_PAPER_CASH_USDT,
+                "cash_balance_inr": config.DEFAULT_PAPER_CASH_INR,
+                "cash_balance_usdt": config.DEFAULT_PAPER_CASH_USDT,
                 "daily_pnl": 0.0,
                 "consecutive_errors": 0,
                 "is_paused": True,
@@ -121,25 +126,49 @@ class DatabaseClient:
             rows = getattr(resp, "data", None) or []
             if rows:
                 state = dict(rows[0])
+                usdt_val = state.get("cash_balance_usdt")
+                if usdt_val is None:
+                    usdt_val = state.get("cash_balance", config.DEFAULT_PAPER_CASH_USDT)
+                inr_val = state.get("cash_balance_inr")
+                if inr_val is None:
+                    inr_val = config.DEFAULT_PAPER_CASH_INR
+                state["cash_balance_usdt"] = float(usdt_val)
+                state["cash_balance_inr"] = float(inr_val)
+                state["cash_balance"] = float(state.get("cash_balance", usdt_val))
                 state["db_healthy"] = True
                 return state
 
             seed = {
                 "id": 1,
-                "cash_balance": config.DEFAULT_PAPER_CASH,
+                "cash_balance": config.DEFAULT_PAPER_CASH_USDT,
+                "cash_balance_inr": config.DEFAULT_PAPER_CASH_INR,
+                "cash_balance_usdt": config.DEFAULT_PAPER_CASH_USDT,
                 "daily_pnl": 0.0,
                 "consecutive_errors": 0,
                 "is_paused": False,
                 "pause_reason": "",
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
-            self._execute_with_retry("seed_bot_state", lambda c: c.table("bot_state").upsert(seed).execute())
+            try:
+                self._execute_with_retry("seed_bot_state", lambda c: c.table("bot_state").upsert(seed).execute())
+            except DatabaseUnavailableError:
+                legacy_seed = {
+                    k: v
+                    for k, v in seed.items()
+                    if k not in ("cash_balance_inr", "cash_balance_usdt")
+                }
+                self._execute_with_retry(
+                    "seed_bot_state_legacy",
+                    lambda c: c.table("bot_state").upsert(legacy_seed).execute(),
+                )
             seed["db_healthy"] = True
             return seed
         except DatabaseUnavailableError as exc:
             return {
                 "id": 1,
-                "cash_balance": config.DEFAULT_PAPER_CASH,
+                "cash_balance": config.DEFAULT_PAPER_CASH_USDT,
+                "cash_balance_inr": config.DEFAULT_PAPER_CASH_INR,
+                "cash_balance_usdt": config.DEFAULT_PAPER_CASH_USDT,
                 "daily_pnl": 0.0,
                 "consecutive_errors": 0,
                 "is_paused": True,
@@ -152,12 +181,30 @@ class DatabaseClient:
     def update_bot_state(self, fields: dict[str, Any]) -> dict[str, Any]:
         """Update singleton bot_state fields with UTC timestamp."""
         payload = {**fields, "updated_at": datetime.now(timezone.utc).isoformat()}
-        resp = self._execute_with_retry(
-            "update_bot_state",
-            lambda c: c.table("bot_state").update(payload).eq("id", 1).execute(),
-        )
-        rows = getattr(resp, "data", None) or []
-        return dict(rows[0]) if rows else payload
+        try:
+            resp = self._execute_with_retry(
+                "update_bot_state",
+                lambda c: c.table("bot_state").update(payload).eq("id", 1).execute(),
+            )
+            rows = getattr(resp, "data", None) or []
+            return dict(rows[0]) if rows else payload
+        except DatabaseUnavailableError as exc:
+            msg = str(exc)
+            if (
+                "cash_balance_inr" in payload or "cash_balance_usdt" in payload
+            ) and ("PGRST204" in msg or "column" in msg.lower()):
+                fallback_payload = {
+                    k: v
+                    for k, v in payload.items()
+                    if k not in ("cash_balance_inr", "cash_balance_usdt")
+                }
+                resp = self._execute_with_retry(
+                    "update_bot_state_legacy",
+                    lambda c: c.table("bot_state").update(fallback_payload).eq("id", 1).execute(),
+                )
+                rows = getattr(resp, "data", None) or []
+                return dict(rows[0]) if rows else fallback_payload
+            raise
 
     def set_paused(self, paused: bool, reason: str = "") -> dict[str, Any]:
         """Set or clear the circuit-breaker pause flag in bot_state."""
@@ -351,6 +398,119 @@ class DatabaseClient:
         one_hour_ago = now - timedelta(hours=1)
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         return self.count_trades_since(one_hour_ago), self.count_trades_since(day_start)
+
+    # ── Safe Analytics Persistence Helpers (Never halt main scan loop) ──
+
+    def insert_signal_outcome(self, record: dict[str, Any]) -> dict[str, Any] | None:
+        """Persist a REJECTED or NEAR_MISS signal outcome for Guardrail ROI & radar tracking."""
+        payload = {
+            **record,
+            "block_reason": redact_secrets(str(record.get("block_reason", ""))),
+            "checked_24h": bool(record.get("checked_24h", False)),
+        }
+        try:
+            resp = self._execute_with_retry(
+                "insert_signal_outcome",
+                lambda c: c.table("signal_outcomes").insert(payload).execute(),
+                critical=False,
+            )
+            rows = getattr(resp, "data", None) or []
+            return dict(rows[0]) if rows else payload
+        except Exception as exc:
+            logger.warning("Analytics insert_signal_outcome skipped: %s", redact_secrets(str(exc)))
+            return None
+
+    def get_signal_outcomes(
+        self,
+        limit: int = 50,
+        outcome_type: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return recent signal_outcomes safely without failing closed on missing table."""
+        def _query(client: Any) -> Any:
+            q = client.table("signal_outcomes").select("*")
+            if outcome_type:
+                q = q.eq("outcome_type", outcome_type)
+            return q.order("created_at", desc=True).limit(limit).execute()
+
+        try:
+            resp = self._execute_with_retry("get_signal_outcomes", _query, critical=False)
+            return [dict(r) for r in (getattr(resp, "data", None) or [])]
+        except Exception as exc:
+            logger.warning("Analytics get_signal_outcomes skipped: %s", redact_secrets(str(exc)))
+            return []
+
+    def get_unchecked_signal_outcomes(
+        self,
+        older_than_hours: int = 24,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Return unchecked signal_outcomes older than ``older_than_hours`` hours."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=older_than_hours)).isoformat()
+        try:
+            resp = self._execute_with_retry(
+                "get_unchecked_signal_outcomes",
+                lambda c: (
+                    c.table("signal_outcomes")
+                    .select("*")
+                    .eq("checked_24h", False)
+                    .lte("created_at", cutoff)
+                    .order("created_at", desc=False)
+                    .limit(limit)
+                    .execute()
+                ),
+                critical=False,
+            )
+            return [dict(r) for r in (getattr(resp, "data", None) or [])]
+        except Exception as exc:
+            logger.warning("Analytics get_unchecked_signal_outcomes skipped: %s", redact_secrets(str(exc)))
+            return []
+
+    def update_signal_outcome(self, outcome_id: str, fields: dict[str, Any]) -> dict[str, Any] | None:
+        """Update 24h evaluation fields on a signal_outcomes row safely."""
+        try:
+            resp = self._execute_with_retry(
+                "update_signal_outcome",
+                lambda c: c.table("signal_outcomes").update(fields).eq("id", outcome_id).execute(),
+                critical=False,
+            )
+            rows = getattr(resp, "data", None) or []
+            return dict(rows[0]) if rows else fields
+        except Exception as exc:
+            logger.warning("Analytics update_signal_outcome skipped: %s", redact_secrets(str(exc)))
+            return None
+
+    def upsert_daily_snapshot(self, snapshot: dict[str, Any]) -> dict[str, Any] | None:
+        """Upsert a daily equity/benchmark snapshot safely."""
+        try:
+            resp = self._execute_with_retry(
+                "upsert_daily_snapshot",
+                lambda c: c.table("daily_snapshots").upsert(snapshot, on_conflict="snapshot_date").execute(),
+                critical=False,
+            )
+            rows = getattr(resp, "data", None) or []
+            return dict(rows[0]) if rows else snapshot
+        except Exception as exc:
+            logger.warning("Analytics upsert_daily_snapshot skipped: %s", redact_secrets(str(exc)))
+            return None
+
+    def get_daily_snapshots(self, limit: int = 90) -> list[dict[str, Any]]:
+        """Return chronological daily equity snapshots safely."""
+        try:
+            resp = self._execute_with_retry(
+                "get_daily_snapshots",
+                lambda c: (
+                    c.table("daily_snapshots")
+                    .select("*")
+                    .order("snapshot_date", desc=False)
+                    .limit(limit)
+                    .execute()
+                ),
+                critical=False,
+            )
+            return [dict(r) for r in (getattr(resp, "data", None) or [])]
+        except Exception as exc:
+            logger.warning("Analytics get_daily_snapshots skipped: %s", redact_secrets(str(exc)))
+            return []
 
 
 _DEFAULT_DB: DatabaseClient | None = None

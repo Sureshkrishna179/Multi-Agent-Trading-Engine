@@ -23,6 +23,15 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from src import config
+from src.analytics.guardrail_roi import (
+    evaluate_pending_signal_outcomes,
+    get_guardrail_roi_summary,
+)
+from src.analytics.regime_brief import generate_and_send_regime_brief
+from src.analytics.weekly_report import (
+    generate_and_send_weekly_report,
+    record_daily_equity_snapshot,
+)
 from src.database import DatabaseClient, get_db
 from src.notifier import TelegramNotifier, get_notifier
 from src.pipeline import run_guarded_pipeline
@@ -144,12 +153,13 @@ def run_daily_summary_job(
     db: DatabaseClient | None = None,
     notifier: TelegramNotifier | None = None,
 ) -> bool:
-    """Send the daily 15:45 IST summary report to Telegram."""
+    """Send the daily 15:45 IST summary report with separated wallets, Near-Miss & ROI."""
     active_db = db or get_db()
     active_notifier = notifier or get_notifier()
     state = active_db.get_bot_state()
     open_positions = active_db.get_open_positions() if state.get("db_healthy", False) else []
     rejected_count = active_db.count_rejections_today() if state.get("db_healthy", False) else 0
+    roi_summary = get_guardrail_roi_summary(active_db) if state.get("db_healthy", False) else {}
     audit_status = str(get_last_audit_report().get("status", "UNKNOWN"))
 
     return active_notifier.send_daily_summary(
@@ -157,7 +167,32 @@ def run_daily_summary_job(
         daily_pnl=float(state.get("daily_pnl", 0.0)),
         rejected_count=rejected_count,
         audit_status=audit_status,
+        cash_balance_inr=float(state.get("cash_balance_inr", config.DEFAULT_PAPER_CASH_INR)),
+        cash_balance_usdt=float(state.get("cash_balance_usdt", config.DEFAULT_PAPER_CASH_USDT)),
+        near_misses=roi_summary.get("top_near_misses") if roi_summary else [],
+        guardrail_roi=roi_summary or None,
     )
+
+
+def run_morning_regime_job(notifier: TelegramNotifier | None = None) -> dict[str, Any]:
+    """Run the Mon-Fri 09:00 IST Market Regime Brief."""
+    return generate_and_send_regime_brief(notifier=notifier or get_notifier())
+
+
+def run_guardrail_roi_job(db: DatabaseClient | None = None) -> dict[str, Any]:
+    """Evaluate >=24h unchecked signal outcomes and store daily equity snapshot (16:00 IST)."""
+    active_db = db or get_db()
+    roi_res = evaluate_pending_signal_outcomes(active_db)
+    record_daily_equity_snapshot(active_db)
+    return roi_res
+
+
+def run_weekly_report_job(
+    db: DatabaseClient | None = None,
+    notifier: TelegramNotifier | None = None,
+) -> dict[str, Any]:
+    """Generate and send Sunday 18:00 IST Weekly Quant Scorecard & Equity Chart."""
+    return generate_and_send_weekly_report(db=db or get_db(), notifier=notifier or get_notifier())
 
 
 def start_scheduler() -> BackgroundScheduler:
@@ -169,6 +204,15 @@ def start_scheduler() -> BackgroundScheduler:
 
         scheduler = BackgroundScheduler(timezone=IST)
 
+        # Morning Market Regime Brief: Mon-Fri at 09:00 IST
+        scheduler.add_job(
+            run_morning_regime_job,
+            trigger=CronTrigger(day_of_week="mon-fri", hour=9, minute=0, timezone=IST),
+            id="morning_regime_brief",
+            max_instances=1,
+            coalesce=True,
+            replace_existing=True,
+        )
         # Indian Stocks (NSE): Mon-Fri at 09:30, 11:30, 13:30 IST
         scheduler.add_job(
             run_stock_scan_cycle,
@@ -201,6 +245,24 @@ def start_scheduler() -> BackgroundScheduler:
             run_daily_summary_job,
             trigger=CronTrigger(hour=15, minute=45, timezone=IST),
             id="daily_telegram_summary",
+            max_instances=1,
+            coalesce=True,
+            replace_existing=True,
+        )
+        # Daily Guardrail ROI 24h checker & equity snapshot at 16:00 IST
+        scheduler.add_job(
+            run_guardrail_roi_job,
+            trigger=CronTrigger(hour=16, minute=0, timezone=IST),
+            id="daily_guardrail_roi_check",
+            max_instances=1,
+            coalesce=True,
+            replace_existing=True,
+        )
+        # Weekly Quant Scorecard & Equity Chart: Sunday at 18:00 IST
+        scheduler.add_job(
+            run_weekly_report_job,
+            trigger=CronTrigger(day_of_week="sun", hour=18, minute=0, timezone=IST),
+            id="weekly_quant_report",
             max_instances=1,
             coalesce=True,
             replace_existing=True,

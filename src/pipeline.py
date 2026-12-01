@@ -29,12 +29,17 @@ from src.agents import (
 )
 from src.agents.agent_charter import compute_consensus
 from src.agents.ml_monitor import get_model_health, log_prediction
-from src.connectors import crypto_market, indian_market
+from src.analytics.guardrail_roi import record_signal_outcome
 from src.database import DatabaseClient, get_db
 from src.execution_engine import execute_decision
+from src.market_data import fetch_candles_for_analysis, fetch_live_ticker
 from src.notifier import TelegramNotifier, get_notifier, truncate_on_word_boundary
 from src.security_audit import redact_secrets, sanitize_exception
-from src.trade_guard import MarketSnapshot, evaluate_trade_guard
+from src.trade_guard import (
+    MarketSnapshot,
+    evaluate_trade_guard,
+    record_feed_failure,
+)
 
 
 def _normalize_market(market_type: str) -> str:
@@ -57,22 +62,9 @@ def propose_trade(
     market_label = _normalize_market(market_type)
 
     if df is None:
-        if is_indian:
-            df = indian_market.fetch_ohlcv(symbol, period_days=120)
-            if current_price is None:
-                current_price = (
-                    float(df["close"].iloc[-1])
-                    if not df.empty
-                    else indian_market.get_current_price(symbol)
-                )
-        else:
-            df = crypto_market.fetch_ohlcv(symbol, timeframe="4h", limit=120)
-            if current_price is None:
-                current_price = (
-                    float(df["close"].iloc[-1])
-                    if not df.empty
-                    else crypto_market.get_current_price(symbol)
-                )
+        df = fetch_candles_for_analysis(symbol, market_type)
+        if current_price is None and not df.empty:
+            current_price = float(df["close"].iloc[-1])
     elif current_price is None and not df.empty:
         current_price = float(df["close"].iloc[-1])
 
@@ -201,11 +193,22 @@ def propose_trade(
         f"(Score: {raw_weighted_score:.2f}) | Judge: {judge_summary}"
     )
 
+    sent_score = float(sent_result.get("sentiment_score", 50.0) or 50.0)
+    sent_action = "BUY" if sent_score >= 60 else ("SELL" if sent_score <= 40 else "HOLD")
+    agent_votes = {
+        "technical": str(tech_result.get("signal", "HOLD")).upper(),
+        "sentiment": sent_action,
+        "fundamental": str(fund_result.get("signal", "HOLD")).upper(),
+        "ml": str(ml_result.get("action", "HOLD")).upper(),
+        "strategy": str(strat_result.get("action", "HOLD")).upper(),
+    }
+
     proposal_dict: dict[str, Any] = {
         "symbol": symbol,
         "market": market_label,
         "action": action,
         "entry_price": config.round_price(current_price),
+        "analysis_price": config.round_price(current_price),
         "stop_loss": config.round_price(stop_loss),
         "take_profit": config.round_price(take_profit),
         "confidence": max(0.0, min(1.0, confidence)),
@@ -220,6 +223,7 @@ def propose_trade(
         log_prediction(symbol, ml_action, current_price)
 
     raw_results["consensus"] = consensus
+    raw_results["agent_votes"] = agent_votes
     raw_results["ml_health"] = get_model_health()
     raw_results["pipeline_time_seconds"] = round(time.time() - pipeline_start, 2)
     return proposal_dict, verified_snapshot, raw_results
@@ -235,11 +239,12 @@ def run_guarded_pipeline(
     notifier: TelegramNotifier | None = None,
     idempotency_key: str | None = None,
     live_client: Any = None,
+    now_utc: datetime | None = None,
 ) -> dict[str, Any]:
     """
     Execute the complete fail-closed deterministic trading pipeline:
-      AI Proposal -> Schema/Data Validator -> TradeGuard -> Idempotency ->
-      Execution Engine -> Immutable Audit Log.
+      AI Proposal -> Fresh Live Spot Quote -> Price-Drift & TradeGuard ->
+      Idempotency Check -> Execution Engine -> Immutable Audit & Signal Outcomes.
     """
     active_db = db or get_db()
     active_notifier = notifier or get_notifier()
@@ -253,19 +258,71 @@ def run_guarded_pipeline(
             snapshot=snapshot,
         )
 
-        decision = evaluate_trade_guard(
-            raw_proposal=proposal_dict,
-            snapshot=verified_snapshot,
-            db=active_db,
-            notifier=active_notifier,
-            idempotency_key=idempotency_key,
-        )
+        decision = None
+        if snapshot is None and proposal_dict.get("action") in ("BUY", "SELL"):
+            try:
+                live_quote = fetch_live_ticker(
+                    symbol=symbol,
+                    market_type=market_type,
+                    fallback_prev_close=verified_snapshot.prev_close,
+                )
+                verified_snapshot = MarketSnapshot(
+                    symbol=symbol,
+                    price=float(live_quote["live_price"]),
+                    prev_close=float(live_quote["prev_close"]),
+                    timestamp_utc=live_quote["live_timestamp_utc"],
+                )
+                proposal_dict["entry_price"] = config.round_price(live_quote["live_price"])
+            except Exception as feed_exc:
+                decision = record_feed_failure(
+                    f"Live spot quote unreachable for {symbol}: {redact_secrets(str(feed_exc))}",
+                    symbol,
+                    active_db,
+                    notifier=active_notifier,
+                )
+
+        if decision is None:
+            decision = evaluate_trade_guard(
+                raw_proposal=proposal_dict,
+                snapshot=verified_snapshot,
+                db=active_db,
+                notifier=active_notifier,
+                idempotency_key=idempotency_key,
+                now_utc=now_utc,
+            )
+
+        abs_score = abs(float(proposal_dict.get("weighted_score", 0.0) or 0.0))
+        near_floor = max(0.0, config.MIN_CONVICTION_SCORE - config.NEAR_MISS_CONVICTION_BAND)
+        agent_votes = raw_results.get("agent_votes") or {}
+
+        if not decision.approved and proposal_dict.get("action") in ("BUY", "SELL"):
+            outcome_type = (
+                "NEAR_MISS"
+                if (decision.action == "SWITCH_SKIPPED" or near_floor <= abs_score < config.MIN_CONVICTION_SCORE)
+                else "REJECTED"
+            )
+            record_signal_outcome(
+                active_db,
+                proposal_dict,
+                outcome_type,
+                decision.reason,
+                agent_votes=agent_votes,
+            )
+        elif proposal_dict.get("action") == "HOLD" and near_floor <= abs_score < config.MIN_CONVICTION_SCORE:
+            record_signal_outcome(
+                active_db,
+                proposal_dict,
+                "NEAR_MISS",
+                f"Borderline conviction ({abs_score:.2f} in near-miss band)",
+                agent_votes=agent_votes,
+            )
 
         execution = execute_decision(
             decision=decision,
             db=active_db,
             notifier=active_notifier,
             live_client=live_client,
+            now_utc=now_utc,
         )
 
         raw_results["proposal"] = proposal_dict
