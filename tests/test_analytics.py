@@ -243,4 +243,40 @@ def test_api_portfolio_and_trades_read_live_supabase_and_unrealized_pnl(
 
     trades_resp = api_server.get_trades(market="crypto")
     assert trades_resp["source"] == "supabase"
-    assert any(t["status"] == "ACTIVE" and t["pnl"] == 50.0 for t in trades_resp["trades"])
+    active_rows = [t for t in trades_resp["trades"] if t["status"] == "ACTIVE"]
+    assert active_rows and active_rows[0]["pnl"] == 50.0
+    assert active_rows[0]["debate"]["bull"] != "N/A"
+    assert active_rows[0]["debate"]["bear"] != "N/A"
+
+
+def test_debate_agent_avoids_404_models_and_skips_weak_hold_quota(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.agents import debate_agent
+
+    assert "gemini-3.8-flash" not in debate_agent.GEMINI_MODELS
+    assert "gemini-2.5-flash-lite" in debate_agent.GEMINI_MODELS
+
+    monkeypatch.setattr(config, "GEMINI_API_KEY", "AIzaSyTestQuotaCheckKey123456")
+    called = {"count": 0}
+
+    def _spy_call(*_args: Any, **_kwargs: Any) -> tuple[str, str]:
+        called["count"] += 1
+        return ("", "")
+
+    monkeypatch.setattr(debate_agent, "_call_gemini", _spy_call)
+    res = debate_agent.debate(
+        "TEST/USDT",
+        tech_data={},
+        sent_data={},
+        strat_data={
+            "action": "HOLD",
+            "confidence": 0.0,
+            "confluence_buy": 0,
+            "confluence_sell": 0,
+            "reasoning": "Flat",
+        },
+        fund_data={},
+    )
+    assert res["model_used"] == "QuotaGuard-Skip"
+    assert called["count"] == 0

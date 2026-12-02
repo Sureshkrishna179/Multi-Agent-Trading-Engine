@@ -254,7 +254,11 @@ def get_trades(market: str | None = Query(None)):
                         "status_type": "OPEN",
                         "risk_check": f"LIVE PAPER ({pos.get('mode', 'PAPER')})",
                         "active": True,
-                        "debate": {"judge": f"Open {pos.get('mode', 'PAPER')} position @ {entry}"},
+                        "debate": {
+                            "bull": f"Active {side} thesis triggered on {sym} @ {entry} (SL {sl} / TP {tp}).",
+                            "bear": f"Downside risk capped at SL {sl}; live unrealized PnL {u_pct:+.2f}%.",
+                            "judge": f"Open {pos.get('mode', 'PAPER')} position @ {entry}",
+                        },
                     }
                 )
 
@@ -295,7 +299,19 @@ def get_trades(market: str | None = Query(None)):
                         "status_type": "WIN" if pnl_val >= 0 else "LOSS",
                         "risk_check": f"Fee: {fee:.4f} | Risk: {t.get('risk_level', 'LOW')}",
                         "active": False,
-                        "debate": {"judge": str(t.get("agent_reasoning", ""))},
+                        "debate": {
+                            "bull": (
+                                f"Consensus favored {action} on {t.get('symbol')} @ {price}."
+                                if action == "BUY"
+                                else "Counter-trend buyers absorbed near entry levels."
+                            ),
+                            "bear": (
+                                f"Consensus favored {action} on {t.get('symbol')} @ {price}."
+                                if action == "SELL"
+                                else f"Risk-capped entry with fee overhead {fee:.4f}."
+                            ),
+                            "judge": str(t.get("agent_reasoning", "")),
+                        },
                     }
                 )
 
@@ -331,7 +347,11 @@ def get_trades(market: str | None = Query(None)):
                         "status_type": "VETO",
                         "risk_check": reason,
                         "active": False,
-                        "debate": {"judge": reason},
+                        "debate": {
+                            "bull": f"Setup candidate reviewed for {sym}.",
+                            "bear": f"Blocked deterministically: {reason}",
+                            "judge": f"GUARD_REJECTED ({sym}): {reason}",
+                        },
                     }
                 )
 

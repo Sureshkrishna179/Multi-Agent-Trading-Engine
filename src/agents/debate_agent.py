@@ -8,6 +8,8 @@ Uses Google Gemini API with multi-model fallback and direct REST backup.
 
 import json
 import re
+import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -20,14 +22,16 @@ except ImportError:
     genai = None
     GENAI_SDK_AVAILABLE = False
 
-# Verified models supported by the API key, prioritized for speed and availability
+# Verified active free-tier Gemini models (no 404/deprecated aliases)
 GEMINI_MODELS = [
-    "gemini-flash-lite-latest",
-    "gemini-3.8-flash",
-    "gemini-flash-latest",
-    "gemini-pro-latest",
     "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
 ]
+
+_DEBATE_CACHE_LOCK = threading.Lock()
+_DEBATE_CACHE: dict[str, tuple[float, dict]] = {}
+_DEBATE_CACHE_TTL_SEC = 900  # 15-min per-symbol cache avoids burning quota on rapid re-scans
 
 
 def _format_context(tech_data, sent_data, strat_data, fund_data):
@@ -91,23 +95,26 @@ def _call_gemini_rest(prompt: str, api_key: str) -> tuple[str, str]:
 
 
 def _call_gemini(prompt: str, api_key: str) -> tuple[str, str]:
-    """Calls Gemini using google-genai SDK if available, or falls back to REST."""
+    """Call Gemini via SDK with single-pass fallback (never double-hammers on 429)."""
     if GENAI_SDK_AVAILABLE and genai is not None:
-        try:
-            client = genai.Client(api_key=api_key)
-            for model_name in GEMINI_MODELS:
-                try:
-                    response = client.models.generate_content(
-                        model=model_name,
-                        contents=prompt,
-                    )
-                    text = getattr(response, "text", None) if response else None
-                    if text:
-                        return str(text), model_name
-                except Exception:
-                    continue
-        except Exception:
-            pass
+        client = genai.Client(api_key=api_key)
+        last_err: Exception | None = None
+        for model_name in GEMINI_MODELS:
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                )
+                text = getattr(response, "text", None) if response else None
+                if text:
+                    return str(text), model_name
+            except Exception as exc:
+                last_err = exc
+                err_msg = str(exc)
+                if "503" in err_msg or "UNAVAILABLE" in err_msg:
+                    time.sleep(1.0)
+                continue
+        raise RuntimeError(f"Gemini SDK failed across models: {last_err}")
 
     return _call_gemini_rest(prompt, api_key)
 
@@ -120,7 +127,7 @@ def _strip_md(text: str) -> str:
 
 def debate(symbol: str, tech_data: dict, sent_data: dict, strat_data: dict, fund_data: dict) -> dict:
     """
-    Runs the Bull vs Bear debate.
+    Runs the Bull vs Bear debate with quota-saving filters and 15-min symbol cache.
     """
     print(f"\n⚖️ Agent 6: Commencing Bull vs Bear Debate for {symbol}...")
     strat_data = strat_data or {}
@@ -136,6 +143,30 @@ def debate(symbol: str, tech_data: dict, sent_data: dict, strat_data: dict, fund
             "final_confidence": float(strat_data.get("confidence") or 0),
             "model_used": "Fallback",
         }
+
+    # Skip burning free-tier Gemini quota on flat zero-confluence HOLD setups
+    strat_action = str(strat_data.get("action", "HOLD")).upper()
+    strat_conf = float(strat_data.get("confidence") or 0.0)
+    buy_cnt = int(strat_data.get("confluence_buy", 0) or 0)
+    sell_cnt = int(strat_data.get("confluence_sell", 0) or 0)
+    if strat_action == "HOLD" and strat_conf < 0.15 and max(buy_cnt, sell_cnt) < 2:
+        reason_txt = str(strat_data.get("reasoning", "No strategy confluence."))
+        return {
+            "bull_case": "Insufficient bullish strategy confluence to justify capital allocation.",
+            "bear_case": "Insufficient bearish conviction; market lacks clear directional breakout.",
+            "judge_decision": f"Standing down (HOLD): {reason_txt}",
+            "judge_reasoning": reason_txt,
+            "final_action": "HOLD",
+            "final_confidence": 0.0,
+            "model_used": "QuotaGuard-Skip",
+        }
+
+    cache_key = f"{symbol}:{strat_action}:{buy_cnt}:{sell_cnt}"
+    now_mono = time.monotonic()
+    with _DEBATE_CACHE_LOCK:
+        cached = _DEBATE_CACHE.get(cache_key)
+        if cached and (now_mono - cached[0]) < _DEBATE_CACHE_TTL_SEC:
+            return dict(cached[1])
 
     context = _format_context(tech_data, sent_data, strat_data, fund_data)
 
@@ -193,7 +224,7 @@ def debate(symbol: str, tech_data: dict, sent_data: dict, strat_data: dict, fund
         print(f"   🏛️ Judge: {judge[:80]}...")
         print(f"   ✅ Final Action: {final_action} (Conf: {final_conf}, Model: {model_used})")
 
-        return {
+        result = {
             "bull_case": bull,
             "bear_case": bear,
             "judge_decision": judge,
@@ -202,6 +233,9 @@ def debate(symbol: str, tech_data: dict, sent_data: dict, strat_data: dict, fund
             "final_confidence": final_conf,
             "model_used": model_used,
         }
+        with _DEBATE_CACHE_LOCK:
+            _DEBATE_CACHE[cache_key] = (time.monotonic(), dict(result))
+        return result
 
     except Exception as e:
         print(f"   ❌ Debate Error: {e}")
