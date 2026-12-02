@@ -8,7 +8,10 @@ Decouples the 8-Agent algorithmic trading engine from the user interface.
 import asyncio
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -24,8 +27,11 @@ from src import config
 from src.agents import risk_executor_agent
 from src.connectors import crypto_market, indian_market
 from src.connectors.live_ticker import check_volatility, get_recent_alerts
-from src.pipeline import run_pipeline
+from src.database import get_db
+from src.market_data import fetch_live_ticker
+from src.pipeline import run_guarded_pipeline
 from src.screener import screen_with_context
+from src.trade_guard import to_ist
 
 app = FastAPI(
     title="Multi-Agent Trading Engine API",
@@ -80,10 +86,110 @@ def health_check():
     }
 
 
+def _parse_iso_ist(raw_ts: Any) -> tuple[str, str]:
+    if not raw_ts:
+        now_ist = to_ist(datetime.now(timezone.utc))
+        return now_ist.strftime("%Y-%m-%d"), now_ist.strftime("%H:%M:%S")
+    try:
+        dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+        ist_dt = to_ist(dt)
+        return ist_dt.strftime("%Y-%m-%d"), ist_dt.strftime("%H:%M:%S")
+    except Exception:
+        return str(raw_ts)[:10], str(raw_ts)[11:19] or "00:00:00"
+
+
+def _fetch_live_prices_for_positions(positions: list[dict[str, Any]]) -> dict[str, float]:
+    """Fetch live spot prices concurrently for OPEN positions; fall back to entry price."""
+    prices: dict[str, float] = {}
+    if not positions:
+        return prices
+
+    def _one(pos: dict[str, Any]) -> tuple[str, float]:
+        sym = str(pos.get("symbol", ""))
+        mkt = str(pos.get("market", "CRYPTO")).upper()
+        entry = float(pos.get("entry_price", 0.0) or 0.0)
+        try:
+            q = fetch_live_ticker(sym, "indian" if mkt == "NSE" else "crypto", fallback_prev_close=entry)
+            return sym, float(q["live_price"])
+        except Exception:
+            return sym, entry
+
+    with ThreadPoolExecutor(max_workers=min(5, len(positions))) as pool:
+        for sym, px in pool.map(_one, positions):
+            prices[sym] = px
+    return prices
+
+
+def _calc_position_unrealized(pos: dict[str, Any], cur_price: float) -> tuple[float, float]:
+    entry = float(pos.get("entry_price", 0.0) or 0.0)
+    qty = float(pos.get("quantity", 0.0) or 0.0)
+    side = str(pos.get("side", "BUY")).upper()
+    if entry <= 0 or qty <= 0 or cur_price <= 0:
+        return 0.0, 0.0
+    pnl = (entry - cur_price) * qty if side == "SELL" else (cur_price - entry) * qty
+    pnl_pct = ((pnl / (entry * qty)) * 100.0) if (entry * qty) > 0 else 0.0
+    return round(pnl, 4), round(pnl_pct, 2)
+
+
+def _build_supabase_portfolio(clean_market: str) -> dict[str, Any] | None:
+    db = get_db()
+    if not db.is_configured():
+        return None
+    state = db.get_bot_state()
+    if not state.get("db_healthy", False):
+        return None
+
+    target_mkt = "NSE" if clean_market == "indian" else "CRYPTO"
+    currency = "₹" if clean_market == "indian" else "$"
+    available_cash = float(
+        state.get("cash_balance_inr", config.DEFAULT_PAPER_CASH_INR)
+        if target_mkt == "NSE"
+        else state.get("cash_balance_usdt", state.get("cash_balance", config.DEFAULT_PAPER_CASH_USDT))
+    )
+
+    open_positions = db.get_open_positions(market=target_mkt)
+    live_prices = _fetch_live_prices_for_positions(open_positions)
+
+    enriched_positions: list[dict[str, Any]] = []
+    unrealized_total = 0.0
+    for pos in open_positions:
+        sym = str(pos.get("symbol", ""))
+        cur_px = live_prices.get(sym, float(pos.get("entry_price", 0.0) or 0.0))
+        u_pnl, u_pct = _calc_position_unrealized(pos, cur_px)
+        unrealized_total += u_pnl
+        enriched_positions.append({**pos, "current_price": cur_px, "unrealized_pnl": u_pnl, "unrealized_pct": u_pct})
+
+    recent_trades = db.get_recent_trade_logs(limit=200)
+    mkt_trades = [
+        t
+        for t in recent_trades
+        if str(t.get("market", "")).upper() == target_mkt
+        and str(t.get("action", "")).upper() in ("BUY", "SELL")
+    ]
+    realized_fees = sum(float(t.get("fee", 0.0) or 0.0) for t in mkt_trades)
+
+    # Combine market realized PnL (convert if negative fee tracked) + live unrealized PnL
+    return {
+        "market": clean_market,
+        "currency": currency,
+        "available_capital": round(available_cash, 2),
+        "daily_pnl": round(unrealized_total - realized_fees, 2),
+        "unrealized_pnl": round(unrealized_total, 2),
+        "open_positions": len(enriched_positions),
+        "total_trades": len(mkt_trades),
+        "positions": enriched_positions,
+        "source": "supabase",
+    }
+
+
 @app.get("/api/portfolio")
 def get_portfolio(market: str = Query("indian")):
-    """Returns available capital, PnL, open positions, and trade history."""
+    """Returns live Supabase INR/USDT wallet capital, live unrealized PnL, and open positions."""
     clean_market = market.lower() if market in ("indian", "crypto") else "indian"
+    supa_portfolio = _build_supabase_portfolio(clean_market)
+    if supa_portfolio is not None:
+        return supa_portfolio
+
     status = risk_executor_agent.get_portfolio_status(clean_market)
     currency = "₹" if clean_market == "indian" else "$"
     return {
@@ -94,14 +200,144 @@ def get_portfolio(market: str = Query("indian")):
         "open_positions": status["open_positions"],
         "total_trades": status["total_trades"],
         "positions": status.get("positions", []),
+        "source": "local_legacy",
     }
 
 
 @app.get("/api/trades")
 def get_trades(market: str | None = Query(None)):
-    """Returns persisted executed and vetoed paper trades with date & IST execution time."""
+    """Returns live Supabase positions, executed trades, and TradeGuard vetoes with IST timestamps."""
     clean_market = market.lower() if market in ("indian", "crypto") else None
-    return {"trades": risk_executor_agent.get_trade_history(clean_market)}
+    db = get_db()
+    if db.is_configured():
+        state = db.get_bot_state()
+        if state.get("db_healthy", False):
+            target_mkt = "NSE" if clean_market == "indian" else ("CRYPTO" if clean_market == "crypto" else None)
+            open_positions = db.get_open_positions(market=target_mkt)
+            live_prices = _fetch_live_prices_for_positions(open_positions)
+
+            rows: list[dict[str, Any]] = []
+            for pos in open_positions:
+                sym = str(pos.get("symbol", ""))
+                mkt = str(pos.get("market", "CRYPTO")).upper()
+                entry = float(pos.get("entry_price", 0.0) or 0.0)
+                sl = float(pos.get("stop_loss", 0.0) or 0.0)
+                tp = float(pos.get("take_profit", 0.0) or 0.0)
+                qty = float(pos.get("quantity", 0.0) or 0.0)
+                side = str(pos.get("side", "BUY")).upper()
+                cur_px = live_prices.get(sym, entry)
+                u_pnl, u_pct = _calc_position_unrealized(pos, cur_px)
+                risk = abs(entry - sl)
+                rr_num = (abs(tp - entry) / risk) if risk > 0 else 0.0
+                date_str, time_str = _parse_iso_ist(pos.get("opened_at"))
+                score = float(pos.get("momentum_score", 0.0) or 0.0)
+
+                rows.append(
+                    {
+                        "id": f"POS-{pos.get('id', sym)}",
+                        "date": date_str,
+                        "time": time_str,
+                        "symbol": sym,
+                        "market": mkt,
+                        "side": "SHORT" if side == "SELL" else "LONG",
+                        "position_size": round(qty, 6) if mkt == "CRYPTO" else int(qty),
+                        "entry": entry,
+                        "exit": cur_px,
+                        "sl": sl,
+                        "tp": tp,
+                        "rr": f"1:{rr_num:.1f}" if rr_num > 0 else "N/A",
+                        "consensus_score": score if side == "BUY" else -abs(score),
+                        "consensus_action": side,
+                        "pnl": round(u_pnl, 2),
+                        "pnl_pct": round(u_pct, 2),
+                        "status": "ACTIVE",
+                        "status_type": "OPEN",
+                        "risk_check": f"LIVE PAPER ({pos.get('mode', 'PAPER')})",
+                        "active": True,
+                        "debate": {"judge": f"Open {pos.get('mode', 'PAPER')} position @ {entry}"},
+                    }
+                )
+
+            trade_logs = db.get_recent_trade_logs(limit=60)
+            for t in trade_logs:
+                mkt = str(t.get("market", "CRYPTO")).upper()
+                if target_mkt and mkt != target_mkt:
+                    continue
+                action = str(t.get("action", "HOLD")).upper()
+                if action not in ("BUY", "SELL"):
+                    continue
+                price = float(t.get("price", 0.0) or 0.0)
+                qty = float(t.get("quantity", 0.0) or 0.0)
+                fee = float(t.get("fee", 0.0) or 0.0)
+                pnl_val = float(t.get("pnl", -fee) or 0.0)
+                notional = price * qty
+                pnl_pct = round((pnl_val / notional) * 100.0, 2) if notional > 0 else 0.0
+                date_str, time_str = _parse_iso_ist(t.get("created_at"))
+                rows.append(
+                    {
+                        "id": f"TRD-{t.get('id', date_str)}",
+                        "date": date_str,
+                        "time": time_str,
+                        "symbol": str(t.get("symbol", "")),
+                        "market": mkt,
+                        "side": "SHORT" if action == "SELL" else "LONG",
+                        "position_size": round(qty, 6) if mkt == "CRYPTO" else int(qty),
+                        "entry": price,
+                        "exit": 0.0,
+                        "sl": 0.0,
+                        "tp": 0.0,
+                        "rr": "N/A",
+                        "consensus_score": 0.5 if action == "BUY" else -0.5,
+                        "consensus_action": action,
+                        "pnl": round(pnl_val, 2),
+                        "pnl_pct": pnl_pct,
+                        "status": "EXECUTED",
+                        "status_type": "WIN" if pnl_val >= 0 else "LOSS",
+                        "risk_check": f"Fee: {fee:.4f} | Risk: {t.get('risk_level', 'LOW')}",
+                        "active": False,
+                        "debate": {"judge": str(t.get("agent_reasoning", ""))},
+                    }
+                )
+
+            audit_logs = db.get_recent_audit_logs(limit=25)
+            for a in audit_logs:
+                if a.get("event_type") != "GUARD_REJECTED":
+                    continue
+                sym = str(a.get("symbol") or "ENGINE")
+                mkt = "NSE" if sym.endswith(".NS") else "CRYPTO"
+                if target_mkt and mkt != target_mkt:
+                    continue
+                reason = str((a.get("details") or {}).get("reason", "Rejected by TradeGuard"))
+                date_str, time_str = _parse_iso_ist(a.get("created_at"))
+                rows.append(
+                    {
+                        "id": f"AUD-{a.get('id', time_str)}",
+                        "date": date_str,
+                        "time": time_str,
+                        "symbol": sym,
+                        "market": mkt,
+                        "side": "HOLD",
+                        "position_size": 0,
+                        "entry": 0.0,
+                        "exit": 0.0,
+                        "sl": 0.0,
+                        "tp": 0.0,
+                        "rr": "N/A",
+                        "consensus_score": 0.0,
+                        "consensus_action": "VETO",
+                        "pnl": 0.0,
+                        "pnl_pct": 0.0,
+                        "status": "VETOED",
+                        "status_type": "VETO",
+                        "risk_check": reason,
+                        "active": False,
+                        "debate": {"judge": reason},
+                    }
+                )
+
+            return {"trades": rows, "source": "supabase"}
+
+    return {"trades": risk_executor_agent.get_trade_history(clean_market), "source": "local_legacy"}
 
 
 @app.get("/api/watchlists")
@@ -183,19 +419,20 @@ async def scan_symbol(req: ScanRequest):
     )
 
     try:
-        # Run pipeline asynchronously in a worker thread so the API remains non-blocking
+        # Run guarded fail-closed pipeline asynchronously so API enforces TradeGuard & Supabase
         loop = asyncio.get_running_loop()
-        res = await loop.run_in_executor(None, run_pipeline, symbol, market)
+        res = await loop.run_in_executor(None, run_guarded_pipeline, symbol, market)
 
         consensus = res.get("consensus", {})
         tech = res.get("agent_1_technical", {})
-        price = tech.get("latest_price", 0)
+        price = tech.get("latest_price", 0) or res.get("proposal", {}).get("entry_price", 0)
 
         # Check volatility
         vol_alert = check_volatility(symbol, price, market)
 
         risk_exec = res.get("agent_4_risk_execution", {})
         trade_record = risk_exec.get("execution", {}).get("trade_record")
+        live_portfolio = _build_supabase_portfolio(market) or risk_exec.get("portfolio_status", {})
 
         output = {
             "symbol": symbol,
@@ -219,7 +456,7 @@ async def scan_symbol(req: ScanRequest):
             "debate": res.get("agent_6_debate", {}),
             "risk": risk_exec.get("risk_validation", {}),
             "trade_record": trade_record,
-            "portfolio": risk_exec.get("portfolio_status", {}),
+            "portfolio": live_portfolio,
             "volatility_alert": vol_alert,
         }
 

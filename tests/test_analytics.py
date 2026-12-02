@@ -176,3 +176,71 @@ def test_morning_regime_brief_classifies_and_formats() -> None:
     assert res["sent"] is True
     assert len(notifier.messages) == 1
     assert "Engine Stance: ACTIVE" in notifier.messages[0]
+
+
+def test_api_portfolio_and_trades_read_live_supabase_and_unrealized_pnl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src import api_server
+
+    monkeypatch.setattr(config, "SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setattr(config, "SUPABASE_KEY", "test-service-role-key")
+
+    fake_supa = FakeSupabaseClient(initial_cash=8_500.0, initial_cash_inr=87_000.0)
+    fake_supa.store["positions"].append(
+        {
+            "id": "pos-crypto-1",
+            "symbol": "AXS/USDT",
+            "market": "CRYPTO",
+            "side": "BUY",
+            "entry_price": 0.656,
+            "quantity": 1000.0,
+            "stop_loss": 0.6374,
+            "take_profit": 0.70,
+            "momentum_score": 0.33,
+            "status": "OPEN",
+            "mode": "PAPER",
+        }
+    )
+    fake_supa.store["trade_logs"].append(
+        {
+            "id": "trd-1",
+            "idempotency_key": "k-1",
+            "symbol": "AXS/USDT",
+            "market": "CRYPTO",
+            "action": "BUY",
+            "price": 0.656,
+            "quantity": 1000.0,
+            "fee": 0.656,
+            "pnl": -0.656,
+            "risk_level": "LOW",
+            "agent_reasoning": "Bullish consensus",
+            "mode": "PAPER",
+        }
+    )
+    db = DatabaseClient(client=fake_supa)
+    monkeypatch.setattr(api_server, "get_db", lambda: db)
+    monkeypatch.setattr(
+        api_server,
+        "fetch_live_ticker",
+        lambda sym, *_a, **_kw: {
+            "symbol": sym,
+            "live_price": 0.706,  # +0.05 per coin * 1000 = +50.00 unrealized profit
+            "prev_close": 0.656,
+        },
+    )
+
+    crypto_port = api_server.get_portfolio(market="crypto")
+    assert crypto_port["source"] == "supabase"
+    assert crypto_port["available_capital"] == 8_500.0
+    assert crypto_port["unrealized_pnl"] == 50.0
+    assert crypto_port["daily_pnl"] == pytest.approx(49.34, abs=0.02)
+    assert crypto_port["open_positions"] == 1
+
+    nse_port = api_server.get_portfolio(market="indian")
+    assert nse_port["source"] == "supabase"
+    assert nse_port["available_capital"] == 87_000.0
+
+    trades_resp = api_server.get_trades(market="crypto")
+    assert trades_resp["source"] == "supabase"
+    assert any(t["status"] == "ACTIVE" and t["pnl"] == 50.0 for t in trades_resp["trades"])

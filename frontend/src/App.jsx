@@ -148,33 +148,41 @@ export default function App() {
     setPortfolio(market === "indian" ? MOCK_PORTFOLIO.indian : MOCK_PORTFOLIO.crypto);
     setErrorBanner(null);
 
-    // Fetch live portfolio & persisted trade ledger from backend
-    fetch(`${API_BASE}/api/portfolio?market=${market}`)
-      .then(r => (r.ok ? r.json() : null))
-      .then(data => {
-        if (data && data.available_capital !== undefined) {
-          setPortfolio(prev => ({
-            ...prev,
-            available_capital: data.available_capital,
-            daily_pnl: data.daily_pnl,
-            open_positions: data.open_positions,
-            total_trades: data.total_trades
-          }));
-        }
-      })
-      .catch(() => {});
+    const refreshLiveData = () => {
+      fetch(`${API_BASE}/api/portfolio?market=${market}`)
+        .then(r => (r.ok ? r.json() : null))
+        .then(data => {
+          if (data && data.available_capital !== undefined) {
+            setPortfolio(prev => ({
+              ...prev,
+              available_capital: data.available_capital,
+              daily_pnl: data.daily_pnl,
+              open_positions: data.open_positions,
+              total_trades: data.total_trades
+            }));
+          }
+        })
+        .catch(() => {});
 
-    fetch(`${API_BASE}/api/trades`)
-      .then(r => (r.ok ? r.json() : null))
-      .then(data => {
-        if (data && Array.isArray(data.trades) && data.trades.length > 0) {
-          setTrades(() => {
-            const liveIds = new Set(data.trades.map(t => t.id));
-            return [...data.trades, ...MOCK_TRADES.filter(t => !liveIds.has(t.id))];
-          });
-        }
-      })
-      .catch(() => {});
+      fetch(`${API_BASE}/api/trades?market=${market}`)
+        .then(r => (r.ok ? r.json() : null))
+        .then(data => {
+          if (!data || !Array.isArray(data.trades)) return;
+          if (data.source === "supabase") {
+            setTrades(data.trades);
+          } else if (data.trades.length > 0) {
+            setTrades(() => {
+              const liveIds = new Set(data.trades.map(t => t.id));
+              return [...data.trades, ...MOCK_TRADES.filter(t => !liveIds.has(t.id))];
+            });
+          }
+        })
+        .catch(() => {});
+    };
+
+    refreshLiveData();
+    const pollTimer = setInterval(refreshLiveData, 15000);
+    return () => clearInterval(pollTimer);
   }, [market]);
 
   // Generate / Load Candlesticks for activeSymbol
