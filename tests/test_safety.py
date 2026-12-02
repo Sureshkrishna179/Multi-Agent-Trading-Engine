@@ -943,3 +943,35 @@ def test_stale_price_suppresses_single_critical_and_alerts_on_third_consecutive(
             assert last_audit["severity"] == "CRITICAL"
             assert len(notifier.messages) == 1
             assert "[CRITICAL]" in notifier.messages[0]
+
+
+# 15. Duplicate Same-Side Open Position Blocked (No Stacking Same Coin)
+def test_duplicate_open_position_on_same_symbol_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_supa = FakeSupabaseClient()
+    monkeypatch.setattr(config, "SYMBOL_COOLDOWN_SEC", 0)
+    fake_supa.store["positions"].append(
+        {
+            "id": "open-atom-1",
+            "symbol": "ATOM/USDT",
+            "market": "CRYPTO",
+            "side": "BUY",
+            "entry_price": 1.20,
+            "quantity": 500.0,
+            "stop_loss": 1.15,
+            "take_profit": 1.35,
+            "momentum_score": 0.45,
+            "status": "OPEN",
+            "mode": "PAPER",
+        }
+    )
+    db = DatabaseClient(client=fake_supa)
+
+    d = evaluate_trade_guard(
+        _valid_proposal(symbol="ATOM/USDT"),
+        _fresh_snapshot(symbol="ATOM/USDT"),
+        db,
+        idempotency_key="DUP-POS-1",
+    )
+    assert d.approved is False
+    assert "Duplicate open position" in d.reason
+    assert len(fake_supa.store["positions"]) == 1

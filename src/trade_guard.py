@@ -614,6 +614,24 @@ def evaluate_trade_guard(
             severity="WARNING",
         )
 
+    # 5b. Duplicate Open-Position Guard (Prevent Same-Side Coin Stacking)
+    has_duplicate_open = any(
+        str(p.get("symbol", "")).upper() == proposal.symbol.upper()
+        and str(p.get("side", "")).upper() == proposal.action
+        and str(p.get("status", "OPEN")).upper() == "OPEN"
+        for p in open_positions
+    )
+    if has_duplicate_open:
+        return _reject_malfunction(
+            f"Duplicate open position blocked for {proposal.symbol} ({proposal.action}): "
+            "already holding an OPEN position in this symbol.",
+            proposal.symbol,
+            db,
+            notifier=None,
+            idempotency_key=idem_key,
+            severity="WARNING",
+        )
+
     # 6. Rate Limits (Hourly / Daily) & Per-Symbol Cooldown
     trades_hour, trades_day = db.get_daily_window_counts()
     if trades_hour >= config.MAX_TRADES_PER_HOUR:
