@@ -187,6 +187,8 @@ export default function App() {
     const list = market === "indian" ? watchlists.indian : watchlists.crypto;
     const savedTop = screenResults[market]?.top_picks?.[0]?.symbol;
     setActiveSymbol(savedTop || list[0]?.symbol || (market === "indian" ? "RELIANCE.NS" : "BTC/USDT"));
+    setSelectedTrade(IS_DEMO_MODE ? MOCK_TRADES[0] : null);
+    setActiveDebate(IS_DEMO_MODE ? MOCK_TRADES[0].debate : EMPTY_DEBATE);
     if (IS_DEMO_MODE) {
       setPortfolio(market === "indian" ? MOCK_PORTFOLIO.indian : MOCK_PORTFOLIO.crypto);
     } else {
@@ -259,6 +261,16 @@ export default function App() {
       .then(data => {
         if (data?.candles && data.candles.length > 0) {
           setCandles(data.candles);
+          const last = data.candles[data.candles.length - 1];
+          const prev = data.candles.length >= 2 ? data.candles[data.candles.length - 2] : last;
+          const pctChange = prev.close > 0 ? ((last.close - prev.close) / prev.close) * 100 : 0;
+          setLivePrices(curr => ({
+            ...curr,
+            [activeSymbol]: {
+              price: curr[activeSymbol]?.price || last.close,
+              change: curr[activeSymbol]?.change ?? pctChange,
+            },
+          }));
         } else if (IS_DEMO_MODE) {
           const asset = currentWatchlist.find(a => a.symbol === activeSymbol);
           setCandles(generateCandles(asset ? asset.price : 2900));

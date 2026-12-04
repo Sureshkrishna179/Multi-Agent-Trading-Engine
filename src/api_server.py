@@ -263,7 +263,7 @@ def _build_supabase_portfolio(clean_market: str) -> dict[str, Any] | None:
         unrealized_total += u_pnl
         enriched_positions.append({**pos, "current_price": cur_px, "unrealized_pnl": u_pnl, "unrealized_pct": u_pct})
 
-    recent_trades = db.get_recent_trade_logs(limit=200)
+    recent_trades = db.get_recent_trade_logs(limit=200, market=target_mkt)
     mkt_trades = [
         t
         for t in recent_trades
@@ -325,7 +325,16 @@ def get_trades(market: str | None = Query(None)):
             open_positions = db.get_open_positions(market=target_mkt)
             live_prices = _fetch_live_prices_for_positions(open_positions)
 
-            trade_logs = db.get_recent_trade_logs(limit=60)
+            trade_logs = db.get_recent_trade_logs(limit=80, market=target_mkt)
+            recent_positions = db.get_recent_positions(limit=100, market=target_mkt)
+            pos_by_id = {str(p.get("id")): p for p in recent_positions if p.get("id")}
+            pos_by_sym: dict[tuple[str, str], list[dict[str, Any]]] = {}
+            for p in recent_positions:
+                pos_by_sym.setdefault(
+                    (str(p.get("symbol", "")).upper(), str(p.get("market", "CRYPTO")).upper()),
+                    [],
+                ).append(p)
+
             matched_entry_ids: set[str] = set()
             unmatched_entries: list[dict[str, Any]] = []
             for t in trade_logs:
@@ -423,7 +432,46 @@ def get_trades(market: str | None = Query(None)):
                 qty = float(t.get("quantity", 0.0) or 0.0)
                 fee = float(t.get("fee", 0.0) or 0.0)
                 pnl_val = _trade_realized_pnl_native(t)
-                notional = price * qty
+                idem = str(t.get("idempotency_key", ""))
+                reason = str(t.get("agent_reasoning", ""))
+                is_exit = bool(
+                    t.get("is_exit") is True
+                    or idem.startswith("EXIT-")
+                    or reason.startswith(("[SL_HIT]", "[TP_HIT]", "[INTRADAY_SQUAREOFF]", "[MOMENTUM_SWITCH]"))
+                )
+
+                # Recover entry, SL, TP, and R:R from the associated position row
+                matched_pos: dict[str, Any] | None = None
+                if idem.startswith("EXIT-"):
+                    core = idem[5:]
+                    last_dash = core.rfind("-")
+                    pos_lookup_id = core[:last_dash] if last_dash > 0 else core
+                    matched_pos = pos_by_id.get(pos_lookup_id)
+                if matched_pos is None:
+                    for cand in pos_by_sym.get((str(t.get("symbol", "")).upper(), mkt), []):
+                        c_qty = float(cand.get("quantity", 0.0) or 0.0)
+                        if abs(c_qty - qty) <= max(1e-6, qty * 0.01):
+                            matched_pos = cand
+                            break
+
+                sl = float(matched_pos.get("stop_loss", 0.0) or 0.0) if matched_pos else 0.0
+                tp = float(matched_pos.get("take_profit", 0.0) or 0.0) if matched_pos else 0.0
+                entry_px = (
+                    float(matched_pos.get("entry_price", 0.0) or price)
+                    if (is_exit and matched_pos)
+                    else price
+                )
+                exit_px = price if is_exit else 0.0
+                orig_side = (
+                    str(matched_pos.get("side", action)).upper()
+                    if (is_exit and matched_pos)
+                    else action
+                )
+                risk = abs(entry_px - sl) if sl > 0 else 0.0
+                rr_num = (abs(tp - entry_px) / risk) if (risk > 0 and tp > 0) else 0.0
+                rr_str = f"1:{rr_num:.1f}" if rr_num > 0 else "N/A"
+
+                notional = entry_px * qty
                 pnl_pct = round((pnl_val / notional) * 100.0, 2) if notional > 0 else 0.0
                 date_str, time_str = _parse_iso_ist(t.get("created_at"))
                 rows.append(
@@ -433,15 +481,15 @@ def get_trades(market: str | None = Query(None)):
                         "time": time_str,
                         "symbol": str(t.get("symbol", "")),
                         "market": mkt,
-                        "side": "SHORT" if action == "SELL" else "LONG",
+                        "side": "SHORT" if orig_side == "SELL" else "LONG",
                         "position_size": round(qty, 6) if mkt == "CRYPTO" else int(qty),
-                        "entry": price,
-                        "exit": 0.0,
-                        "sl": 0.0,
-                        "tp": 0.0,
-                        "rr": "N/A",
-                        "consensus_score": 0.5 if action == "BUY" else -0.5,
-                        "consensus_action": action,
+                        "entry": entry_px,
+                        "exit": exit_px,
+                        "sl": sl,
+                        "tp": tp,
+                        "rr": rr_str,
+                        "consensus_score": 0.5 if orig_side == "BUY" else -0.5,
+                        "consensus_action": orig_side,
                         "pnl": round(pnl_val, 2),
                         "pnl_pct": pnl_pct,
                         "status": "EXECUTED",
@@ -450,21 +498,21 @@ def get_trades(market: str | None = Query(None)):
                         "active": False,
                         "debate": {
                             "bull": (
-                                f"Consensus favored {action} on {t.get('symbol')} @ {price}."
-                                if action == "BUY"
+                                f"Consensus favored {orig_side} on {t.get('symbol')} @ {entry_px}."
+                                if orig_side == "BUY"
                                 else "Counter-trend buyers absorbed near entry levels."
                             ),
                             "bear": (
-                                f"Consensus favored {action} on {t.get('symbol')} @ {price}."
-                                if action == "SELL"
-                                else f"Risk-capped entry with fee overhead {fee:.4f}."
+                                f"Consensus favored {orig_side} on {t.get('symbol')} @ {entry_px}."
+                                if orig_side == "SELL"
+                                else f"Risk-capped entry with SL {sl or 'N/A'} and fee overhead {fee:.4f}."
                             ),
                             "judge": str(t.get("agent_reasoning", "")),
                         },
                     }
                 )
 
-            audit_logs = db.get_recent_audit_logs(limit=25)
+            audit_logs = db.get_recent_audit_logs(limit=100)
             for a in audit_logs:
                 if a.get("event_type") != "GUARD_REJECTED":
                     continue

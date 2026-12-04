@@ -314,6 +314,77 @@ def test_api_scan_requires_pin_and_deduplicates_active_trades(monkeypatch: pytes
     assert "Real Judge Notes" in eth_rows[0]["debate"]["judge"]
 
 
+def test_api_trades_filters_market_sql_and_recovers_closed_sl_tp(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(config, "SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setattr(config, "SUPABASE_KEY", "test-key")
+
+    fake_supa = FakeSupabaseClient(initial_cash=10_000.0, initial_cash_inr=100_000.0)
+    # 1 older NSE closed position + log + >80 newer CRYPTO logs
+    fake_supa.store["positions"].append(
+        {
+            "id": "nse-closed-1",
+            "symbol": "POWERGRID.NS",
+            "market": "NSE",
+            "side": "BUY",
+            "entry_price": 270.0,
+            "quantity": 5.0,
+            "stop_loss": 260.0,
+            "take_profit": 290.0,
+            "momentum_score": 0.55,
+            "status": "CLOSED",
+            "mode": "PAPER",
+        }
+    )
+    fake_supa.store["trade_logs"].append(
+        {
+            "id": "trd-nse-exit-1",
+            "idempotency_key": "EXIT-nse-closed-1-TP_HIT",
+            "symbol": "POWERGRID.NS",
+            "market": "NSE",
+            "action": "SELL",
+            "price": 290.0,
+            "quantity": 5.0,
+            "fee": 5.0,
+            "pnl": 95.0,
+            "is_exit": True,
+            "risk_level": "LOW",
+            "agent_reasoning": "[TP_HIT] Auto-closed BUY position @ 290.0",
+            "mode": "PAPER",
+            "created_at": "2026-12-01T10:00:00+00:00",
+        }
+    )
+    for i in range(90):
+        fake_supa.store["trade_logs"].append(
+            {
+                "id": f"trd-cry-{i}",
+                "idempotency_key": f"k-cry-{i}",
+                "symbol": "BTC/USDT",
+                "market": "CRYPTO",
+                "action": "BUY",
+                "price": 90_000.0,
+                "quantity": 0.01,
+                "fee": 0.9,
+                "pnl": -0.9,
+                "risk_level": "LOW",
+                "agent_reasoning": "Crypto trade",
+                "mode": "PAPER",
+                "created_at": f"2026-12-04T12:{i // 60:02d}:{i % 60:02d}+00:00",
+            }
+        )
+
+    db = DatabaseClient(client=fake_supa)
+    monkeypatch.setattr(api_server, "get_db", lambda: db)
+    nse_rows = api_server.get_trades(market="indian")["trades"]
+    assert len(nse_rows) == 1
+    assert nse_rows[0]["symbol"] == "POWERGRID.NS"
+    assert nse_rows[0]["side"] == "LONG"
+    assert nse_rows[0]["entry"] == 270.0
+    assert nse_rows[0]["exit"] == 290.0
+    assert nse_rows[0]["sl"] == 260.0
+    assert nse_rows[0]["tp"] == 290.0
+    assert nse_rows[0]["rr"] == "1:2.0"
+
+
 def test_sentiment_rss_registered_and_coingecko_null_safe() -> None:
     names = {s.name for s in sentiment_agent.SentimentSourceRegistry.get_all()}
     assert "News RSS" in names

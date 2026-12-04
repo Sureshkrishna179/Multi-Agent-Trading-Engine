@@ -603,12 +603,26 @@ class DatabaseClient:
         except Exception:
             pass
 
-    def get_recent_trade_logs(self, limit: int = 50) -> list[dict[str, Any]]:
-        """Return newest trade_logs entries."""
-        resp = self._execute_with_retry(
-            "get_recent_trade_logs",
-            lambda c: c.table("trade_logs").select("*").order("created_at", desc=True).limit(limit).execute(),
-        )
+    def get_recent_trade_logs(self, limit: int = 50, market: str | None = None) -> list[dict[str, Any]]:
+        """Return newest trade_logs entries, optionally filtered by market ('NSE' or 'CRYPTO')."""
+        def _query(c: Any) -> Any:
+            q = c.table("trade_logs").select("*")
+            if market:
+                q = q.eq("market", market.upper())
+            return q.order("created_at", desc=True).limit(limit).execute()
+
+        resp = self._execute_with_retry("get_recent_trade_logs", _query)
+        return [dict(r) for r in (getattr(resp, "data", None) or [])]
+
+    def get_recent_positions(self, limit: int = 100, market: str | None = None) -> list[dict[str, Any]]:
+        """Return newest OPEN and CLOSED positions for enriching closed-trade SL/TP/R:R history."""
+        def _query(c: Any) -> Any:
+            q = c.table("positions").select("*")
+            if market:
+                q = q.eq("market", market.upper())
+            return q.order("opened_at", desc=True).limit(limit).execute()
+
+        resp = self._execute_with_retry("get_recent_positions", _query)
         return [dict(r) for r in (getattr(resp, "data", None) or [])]
 
     def count_trades_since(
