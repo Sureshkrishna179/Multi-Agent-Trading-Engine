@@ -67,6 +67,24 @@ def _compute_max_drawdown_pct(snapshots: list[dict[str, Any]], pnls: list[float]
     return round(max_dd, 2)
 
 
+def _trade_pnl_usd(trade: dict[str, Any]) -> float:
+    """Normalize a trade log P&L to USD (converting legacy INR exit rows safely)."""
+    if trade.get("pnl_usd") is not None:
+        return _safe_float(trade.get("pnl_usd"), 0.0)
+    raw_pnl = _safe_float(trade.get("pnl"), 0.0)
+    mkt = str(trade.get("market", "CRYPTO")).upper()
+    idem = str(trade.get("idempotency_key", ""))
+    reason = str(trade.get("agent_reasoning", ""))
+    is_legacy_native_exit = bool(
+        trade.get("is_exit") is True
+        or idem.startswith("EXIT-")
+        or reason.startswith(("[SL_HIT]", "[TP_HIT]", "[INTRADAY_SQUAREOFF]"))
+    )
+    if is_legacy_native_exit and mkt == "NSE":
+        return amount_to_usd("NSE", raw_pnl)
+    return raw_pnl
+
+
 def compute_quant_scorecard(db: DatabaseClient) -> dict[str, Any]:
     """Compute portfolio Quant Scorecard & Per-Agent Hit Rate with zero NaN guarantees."""
     trades = db.get_recent_trade_logs(limit=200)
@@ -74,7 +92,7 @@ def compute_quant_scorecard(db: DatabaseClient) -> dict[str, Any]:
     snapshots = db.get_daily_snapshots(limit=90)
     roi_summary = get_guardrail_roi_summary(db)
 
-    pnls = [_safe_float(t.get("pnl"), 0.0) for t in executed_trades]
+    pnls = [_trade_pnl_usd(t) for t in executed_trades]
     wins = [p for p in pnls if p > 0]
     losses = [p for p in pnls if p < 0]
 
@@ -244,10 +262,28 @@ def record_daily_equity_snapshot(db: DatabaseClient) -> dict[str, Any] | None:
             if str(t.get("created_at", "")).startswith(today_str)
         )
 
+        open_positions = db.get_open_positions()
+        deployed_inr = sum(
+            _safe_float(p.get("entry_price"), 0.0) * _safe_float(p.get("quantity"), 0.0)
+            for p in open_positions
+            if str(p.get("market", "")).upper() == "NSE"
+        )
+        deployed_usdt = sum(
+            _safe_float(p.get("entry_price"), 0.0) * _safe_float(p.get("quantity"), 0.0)
+            for p in open_positions
+            if str(p.get("market", "")).upper() == "CRYPTO"
+        )
+
         snapshot = {
             "snapshot_date": today_str,
-            "equity_inr": _safe_float(state.get("cash_balance_inr"), config.DEFAULT_PAPER_CASH_INR),
-            "equity_usdt": _safe_float(state.get("cash_balance_usdt"), config.DEFAULT_PAPER_CASH_USDT),
+            "equity_inr": round(
+                _safe_float(state.get("cash_balance_inr"), config.DEFAULT_PAPER_CASH_INR) + deployed_inr,
+                2,
+            ),
+            "equity_usdt": round(
+                _safe_float(state.get("cash_balance_usdt"), config.DEFAULT_PAPER_CASH_USDT) + deployed_usdt,
+                4,
+            ),
             "nifty_close": nifty_close,
             "btc_close": btc_close,
             "realized_pnl": _safe_float(state.get("daily_pnl"), 0.0),

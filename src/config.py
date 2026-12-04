@@ -116,6 +116,9 @@ BINANCE_API_KEY = _env_str("BINANCE_API_KEY", "")
 BINANCE_SECRET = _env_str("BINANCE_SECRET", "") or _env_str("BINANCE_API_SECRET", "")
 BINANCE_API_SECRET = BINANCE_SECRET  # Legacy alias for backward compatibility
 DASHBOARD_PIN = _env_str("DASHBOARD_PIN", "")
+API_AUTH_TOKEN = _env_str("API_AUTH_TOKEN", "")
+CORS_ALLOWED_ORIGINS = _env_list("CORS_ALLOWED_ORIGINS", ["*"])
+ENABLE_EMBEDDED_SCHEDULER = _env_str("ENABLE_EMBEDDED_SCHEDULER", "YES").upper()
 
 # Optional legacy/data provider keys
 REDDIT_CLIENT_ID = _env_str("REDDIT_CLIENT_ID", "")
@@ -136,7 +139,8 @@ def reload_config() -> None:
     """Refresh configuration globals from current environment variables."""
     global GEMINI_API_KEY, SUPABASE_URL, SUPABASE_KEY
     global TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
-    global BINANCE_API_KEY, BINANCE_SECRET, BINANCE_API_SECRET, DASHBOARD_PIN
+    global BINANCE_API_KEY, BINANCE_SECRET, BINANCE_API_SECRET, DASHBOARD_PIN, API_AUTH_TOKEN
+    global CORS_ALLOWED_ORIGINS, ENABLE_EMBEDDED_SCHEDULER
     global TRADING_MODE, CONFIRM_LIVE_TRADING, EXECUTION_MODE
     global MAX_OPEN_POSITIONS, MAX_POSITION_SIZE_PCT, MAX_DAILY_LOSS_PCT
     global MAX_TRADES_PER_DAY, MAX_TRADES_PER_HOUR
@@ -144,7 +148,8 @@ def reload_config() -> None:
     global CRYPTO_SCAN_INTERVAL_MIN, SYMBOL_COOLDOWN_SEC, MAX_PRICE_DEVIATION_PCT
     global MIN_CONVICTION_SCORE, MIN_RISK_REWARD_RATIO, MIN_RISK_REWARD
     global MIN_REWARD_TO_FEE_RATIO, MIN_NSE_ORDER_VALUE_INR
-    global ALLOW_CRYPTO_SHORT, USD_INR_RATE, NSE_DP_CHARGE_INR, BINANCE_SLIPPAGE_PCT
+    global ALLOW_CRYPTO_SHORT, ALLOW_NSE_SHORT, USD_INR_RATE, NSE_DP_CHARGE_INR, BINANCE_SLIPPAGE_PCT
+    global NSE_TRADING_STYLE, NSE_INTRADAY_INTERVAL, NSE_INTRADAY_SQUAREOFF_IST
     global MAX_PRICE_DRIFT_PCT, NSE_CLOSE_CUTOFF_IST, NEAR_MISS_CONVICTION_BAND
     global DEFAULT_PAPER_CASH_INR, DEFAULT_PAPER_CASH_USDT
     global NSE_HOLIDAYS
@@ -159,6 +164,9 @@ def reload_config() -> None:
     BINANCE_SECRET = _env_str("BINANCE_SECRET", "") or _env_str("BINANCE_API_SECRET", "")
     BINANCE_API_SECRET = BINANCE_SECRET
     DASHBOARD_PIN = _env_str("DASHBOARD_PIN", "")
+    API_AUTH_TOKEN = _env_str("API_AUTH_TOKEN", "")
+    CORS_ALLOWED_ORIGINS = _env_list("CORS_ALLOWED_ORIGINS", ["*"])
+    ENABLE_EMBEDDED_SCHEDULER = _env_str("ENABLE_EMBEDDED_SCHEDULER", "YES").upper()
 
     TRADING_MODE = (_env_str("TRADING_MODE", "") or _env_str("EXECUTION_MODE", "PAPER")).upper()
     CONFIRM_LIVE_TRADING = _env_str("CONFIRM_LIVE_TRADING", "NO").upper()
@@ -180,6 +188,10 @@ def reload_config() -> None:
     MIN_REWARD_TO_FEE_RATIO = _env_float("MIN_REWARD_TO_FEE_RATIO", 5.0)
     MIN_NSE_ORDER_VALUE_INR = _env_float("MIN_NSE_ORDER_VALUE_INR", 5000.0)
     ALLOW_CRYPTO_SHORT = _env_str("ALLOW_CRYPTO_SHORT", "NO").upper()
+    ALLOW_NSE_SHORT = _env_str("ALLOW_NSE_SHORT", "NO").upper()
+    NSE_TRADING_STYLE = _env_str("NSE_TRADING_STYLE", "SWING").upper()
+    NSE_INTRADAY_INTERVAL = _env_str("NSE_INTRADAY_INTERVAL", "15m")
+    NSE_INTRADAY_SQUAREOFF_IST = _env_str("NSE_INTRADAY_SQUAREOFF_IST", "15:08")
     USD_INR_RATE = _env_float("USD_INR_RATE", 85.0)
     NSE_DP_CHARGE_INR = _env_float("NSE_DP_CHARGE_INR", 18.0)
     BINANCE_SLIPPAGE_PCT = _env_float("BINANCE_SLIPPAGE_PCT", 0.001)
@@ -246,6 +258,10 @@ MIN_RISK_REWARD_RATIO = _env_float("MIN_RISK_REWARD_RATIO", 2.0)
 MIN_REWARD_TO_FEE_RATIO = _env_float("MIN_REWARD_TO_FEE_RATIO", 5.0)
 MIN_NSE_ORDER_VALUE_INR = _env_float("MIN_NSE_ORDER_VALUE_INR", 5000.0)
 ALLOW_CRYPTO_SHORT = _env_str("ALLOW_CRYPTO_SHORT", "NO").upper()
+ALLOW_NSE_SHORT = _env_str("ALLOW_NSE_SHORT", "NO").upper()
+NSE_TRADING_STYLE = _env_str("NSE_TRADING_STYLE", "SWING").upper()
+NSE_INTRADAY_INTERVAL = _env_str("NSE_INTRADAY_INTERVAL", "15m")
+NSE_INTRADAY_SQUAREOFF_IST = _env_str("NSE_INTRADAY_SQUAREOFF_IST", "15:08")
 USD_INR_RATE = _env_float("USD_INR_RATE", 85.0)
 MAX_PRICE_DRIFT_PCT = _env_float("MAX_PRICE_DRIFT_PCT", 0.01)
 NSE_CLOSE_CUTOFF_IST = _env_str("NSE_CLOSE_CUTOFF_IST", "15:10")
@@ -261,6 +277,21 @@ def is_crypto_short_enabled() -> bool:
     if isinstance(val, bool):
         return val
     return str(val).strip().upper() in ("YES", "TRUE", "1")
+
+
+def is_nse_short_enabled() -> bool:
+    """Return True only when NSE intraday short-selling is explicitly enabled."""
+    if NSE_TRADING_STYLE != "INTRADAY":
+        return False
+    val: Any = ALLOW_NSE_SHORT
+    if isinstance(val, bool):
+        return val
+    return str(val).strip().upper() in ("YES", "TRUE", "1")
+
+
+def is_nse_intraday_enabled() -> bool:
+    """Return True when NSE equities run in Intraday MIS mode (5m/15m + auto-square-off)."""
+    return str(NSE_TRADING_STYLE).strip().upper() == "INTRADAY"
 
 
 def get_nse_holidays() -> set[str]:

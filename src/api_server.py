@@ -6,14 +6,17 @@ Decouples the 8-Agent algorithmic trading engine from the user interface.
 """
 
 import asyncio
+import hmac
+import logging
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -23,7 +26,7 @@ root_dir = Path(__file__).resolve().parent.parent
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
-from src import config
+from src import config, scheduler
 from src.agents import risk_executor_agent
 from src.connectors import crypto_market, indian_market
 from src.connectors.live_ticker import check_volatility, get_recent_alerts
@@ -31,22 +34,91 @@ from src.database import get_db
 from src.market_data import fetch_live_ticker
 from src.pipeline import run_guarded_pipeline
 from src.screener import screen_with_context
+from src.security_audit import redact_secrets, run_startup_audit
+from src.telegram_commands import start_telegram_command_listener, stop_telegram_command_listener
 from src.trade_guard import to_ist
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Manage startup integrity audit, APScheduler, and Telegram listener cleanly."""
+    scheduler_started = False
+    should_start_bg = (
+        config.ENABLE_EMBEDDED_SCHEDULER in ("YES", "TRUE", "1")
+        and "PYTEST_CURRENT_TEST" not in os.environ
+        and os.getenv("DISABLE_EMBEDDED_SCHEDULER", "NO").upper() not in ("YES", "TRUE", "1")
+    )
+    if should_start_bg:
+        try:
+            await asyncio.to_thread(run_startup_audit, db=get_db())
+        except Exception as exc:
+            logger.warning("Startup security audit warning: %s", redact_secrets(str(exc)))
+        try:
+            scheduler.start_scheduler()
+            scheduler_started = True
+        except Exception as exc:
+            logger.warning("Failed starting embedded scheduler: %s", redact_secrets(str(exc)))
+        try:
+            start_telegram_command_listener()
+        except Exception as exc:
+            logger.warning("Failed starting Telegram command listener: %s", redact_secrets(str(exc)))
+
+    try:
+        yield
+    finally:
+        if scheduler_started:
+            try:
+                stop_telegram_command_listener()
+            except Exception:
+                pass
+            try:
+                scheduler.stop_scheduler()
+            except Exception:
+                pass
+
 
 app = FastAPI(
     title="Multi-Agent Trading Engine API",
     description="Asynchronous institutional backend for 8-agent algorithmic trading",
     version="2.0.0",
+    lifespan=lifespan,
 )
 
-# Enable CORS for local development and production frontends
+# CORS: never combine wildcard origins with allow_credentials=True (rejected by browsers)
+_cors_origins = config.CORS_ALLOWED_ORIGINS or ["*"]
+_allow_credentials = "*" not in _cors_origins
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_credentials=_allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _require_scan_auth(
+    x_dashboard_pin: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> None:
+    """Enforce PIN / Bearer auth on mutating endpoints when configured."""
+    pin = config.DASHBOARD_PIN.strip()
+    token = config.API_AUTH_TOKEN.strip()
+    if not pin and not token:
+        return
+
+    supplied = (x_dashboard_pin or "").strip()
+    if not supplied and authorization and authorization.lower().startswith("bearer "):
+        supplied = authorization[7:].strip()
+
+    pin_ok = bool(pin and supplied and hmac.compare_digest(supplied, pin))
+    tok_ok = bool(token and supplied and hmac.compare_digest(supplied, token))
+    if not (pin_ok or tok_ok):
+        raise HTTPException(
+            status_code=401,
+            detail="Unauthorized: provide valid X-Dashboard-Pin or Authorization Bearer token.",
+        )
 
 
 # ── WebSocket Connection Manager ──────────────────────────────────────────────
@@ -63,11 +135,14 @@ class ConnectionManager:
             self.active_connections.remove(websocket)
 
     async def broadcast(self, message: dict):
-        for connection in self.active_connections:
+        dead_connections: list[WebSocket] = []
+        for connection in list(self.active_connections):
             try:
                 await connection.send_json(message)
             except Exception:
-                pass
+                dead_connections.append(connection)
+        for dead in dead_connections:
+            self.disconnect(dead)
 
 
 manager = ConnectionManager()
@@ -81,7 +156,9 @@ def health_check():
     return {
         "status": "ONLINE",
         "engine": "8-Agent Async DAG",
-        "mode": config.EXECUTION_MODE,
+        "mode": config.get_trading_mode(),
+        "nse_style": config.NSE_TRADING_STYLE,
+        "auth_required": bool(config.DASHBOARD_PIN.strip() or config.API_AUTH_TOKEN.strip()),
         "active_clients": len(manager.active_connections),
     }
 
@@ -131,6 +208,29 @@ def _calc_position_unrealized(pos: dict[str, Any], cur_price: float) -> tuple[fl
     return round(pnl, 4), round(pnl_pct, 2)
 
 
+def _is_today_ist(raw_ts: Any, today_ist: str) -> bool:
+    if not raw_ts:
+        return True  # Preserves unit test fixtures without timestamps
+    dt_str, _ = _parse_iso_ist(raw_ts)
+    return dt_str == today_ist
+
+
+def _trade_realized_pnl_native(trade: dict[str, Any]) -> float:
+    """Return a trade row's realized P&L in native market currency (INR or USDT)."""
+    if trade.get("pnl_native") is not None:
+        return float(trade.get("pnl_native") or 0.0)
+    idem = str(trade.get("idempotency_key", ""))
+    reason = str(trade.get("agent_reasoning", ""))
+    is_exit = bool(
+        trade.get("is_exit") is True
+        or idem.startswith("EXIT-")
+        or reason.startswith(("[SL_HIT]", "[TP_HIT]", "[INTRADAY_SQUAREOFF]"))
+    )
+    if is_exit:
+        return float(trade.get("pnl") or 0.0)
+    return -float(trade.get("fee") or 0.0)
+
+
 def _build_supabase_portfolio(clean_market: str) -> dict[str, Any] | None:
     db = get_db()
     if not db.is_configured():
@@ -152,9 +252,13 @@ def _build_supabase_portfolio(clean_market: str) -> dict[str, Any] | None:
 
     enriched_positions: list[dict[str, Any]] = []
     unrealized_total = 0.0
+    deployed_capital = 0.0
     for pos in open_positions:
         sym = str(pos.get("symbol", ""))
-        cur_px = live_prices.get(sym, float(pos.get("entry_price", 0.0) or 0.0))
+        entry_px = float(pos.get("entry_price", 0.0) or 0.0)
+        qty = float(pos.get("quantity", 0.0) or 0.0)
+        deployed_capital += entry_px * qty
+        cur_px = live_prices.get(sym, entry_px)
         u_pnl, u_pct = _calc_position_unrealized(pos, cur_px)
         unrealized_total += u_pnl
         enriched_positions.append({**pos, "current_price": cur_px, "unrealized_pnl": u_pnl, "unrealized_pct": u_pct})
@@ -166,15 +270,20 @@ def _build_supabase_portfolio(clean_market: str) -> dict[str, Any] | None:
         if str(t.get("market", "")).upper() == target_mkt
         and str(t.get("action", "")).upper() in ("BUY", "SELL")
     ]
-    realized_fees = sum(float(t.get("fee", 0.0) or 0.0) for t in mkt_trades)
+    today_ist = to_ist(datetime.now(timezone.utc)).strftime("%Y-%m-%d")
+    today_trades = [t for t in mkt_trades if _is_today_ist(t.get("created_at"), today_ist)]
+    today_realized_native = sum(_trade_realized_pnl_native(t) for t in today_trades)
+    total_equity = available_cash + deployed_capital + unrealized_total
 
-    # Combine market realized PnL (convert if negative fee tracked) + live unrealized PnL
     return {
         "market": clean_market,
         "currency": currency,
         "available_capital": round(available_cash, 2),
-        "daily_pnl": round(unrealized_total - realized_fees, 2),
+        "deployed_capital": round(deployed_capital, 2),
+        "total_equity": round(total_equity, 2),
+        "daily_pnl": round(unrealized_total + today_realized_native, 2),
         "unrealized_pnl": round(unrealized_total, 2),
+        "max_daily_loss_pct": round(config.MAX_DAILY_LOSS_PCT * 100.0, 1),
         "open_positions": len(enriched_positions),
         "total_trades": len(mkt_trades),
         "positions": enriched_positions,
@@ -216,6 +325,21 @@ def get_trades(market: str | None = Query(None)):
             open_positions = db.get_open_positions(market=target_mkt)
             live_prices = _fetch_live_prices_for_positions(open_positions)
 
+            trade_logs = db.get_recent_trade_logs(limit=60)
+            matched_entry_ids: set[str] = set()
+            unmatched_entries: list[dict[str, Any]] = []
+            for t in trade_logs:
+                action = str(t.get("action", "HOLD")).upper()
+                idem = str(t.get("idempotency_key", ""))
+                reason = str(t.get("agent_reasoning", ""))
+                is_exit = bool(
+                    t.get("is_exit") is True
+                    or idem.startswith("EXIT-")
+                    or reason.startswith(("[SL_HIT]", "[TP_HIT]", "[INTRADAY_SQUAREOFF]", "[MOMENTUM_SWITCH]"))
+                )
+                if action in ("BUY", "SELL") and not is_exit:
+                    unmatched_entries.append(t)
+
             rows: list[dict[str, Any]] = []
             for pos in open_positions:
                 sym = str(pos.get("symbol", ""))
@@ -225,12 +349,35 @@ def get_trades(market: str | None = Query(None)):
                 tp = float(pos.get("take_profit", 0.0) or 0.0)
                 qty = float(pos.get("quantity", 0.0) or 0.0)
                 side = str(pos.get("side", "BUY")).upper()
+
+                # Link active OPEN position to its corresponding entry trade_log to prevent duplicate rows
+                matched_log: dict[str, Any] | None = None
+                for t in unmatched_entries:
+                    tid = str(t.get("id", ""))
+                    if tid and tid in matched_entry_ids:
+                        continue
+                    if (
+                        str(t.get("symbol", "")).upper() == sym.upper()
+                        and str(t.get("market", "")).upper() == mkt
+                        and str(t.get("action", "")).upper() == side
+                        and abs(float(t.get("quantity", 0.0) or 0.0) - qty) <= max(1e-6, qty * 0.01)
+                    ):
+                        matched_log = t
+                        if tid:
+                            matched_entry_ids.add(tid)
+                        break
+
                 cur_px = live_prices.get(sym, entry)
                 u_pnl, u_pct = _calc_position_unrealized(pos, cur_px)
                 risk = abs(entry - sl)
                 rr_num = (abs(tp - entry) / risk) if risk > 0 else 0.0
                 date_str, time_str = _parse_iso_ist(pos.get("opened_at"))
                 score = float(pos.get("momentum_score", 0.0) or 0.0)
+                judge_note = (
+                    str(matched_log.get("agent_reasoning", ""))
+                    if matched_log and matched_log.get("agent_reasoning")
+                    else f"Open {pos.get('mode', 'PAPER')} position @ {entry}"
+                )
 
                 rows.append(
                     {
@@ -257,13 +404,15 @@ def get_trades(market: str | None = Query(None)):
                         "debate": {
                             "bull": f"Active {side} thesis triggered on {sym} @ {entry} (SL {sl} / TP {tp}).",
                             "bear": f"Downside risk capped at SL {sl}; live unrealized PnL {u_pct:+.2f}%.",
-                            "judge": f"Open {pos.get('mode', 'PAPER')} position @ {entry}",
+                            "judge": judge_note,
                         },
                     }
                 )
 
-            trade_logs = db.get_recent_trade_logs(limit=60)
             for t in trade_logs:
+                tid = str(t.get("id", ""))
+                if tid and tid in matched_entry_ids:
+                    continue
                 mkt = str(t.get("market", "CRYPTO")).upper()
                 if target_mkt and mkt != target_mkt:
                     continue
@@ -273,7 +422,7 @@ def get_trades(market: str | None = Query(None)):
                 price = float(t.get("price", 0.0) or 0.0)
                 qty = float(t.get("quantity", 0.0) or 0.0)
                 fee = float(t.get("fee", 0.0) or 0.0)
-                pnl_val = float(t.get("pnl", -fee) or 0.0)
+                pnl_val = _trade_realized_pnl_native(t)
                 notional = price * qty
                 pnl_pct = round((pnl_val / notional) * 100.0, 2) if notional > 0 else 0.0
                 date_str, time_str = _parse_iso_ist(t.get("created_at"))
@@ -320,10 +469,16 @@ def get_trades(market: str | None = Query(None)):
                 if a.get("event_type") != "GUARD_REJECTED":
                     continue
                 sym = str(a.get("symbol") or "ENGINE")
-                mkt = "NSE" if sym.endswith(".NS") else "CRYPTO"
-                if target_mkt and mkt != target_mkt:
+                details = a.get("details") or {}
+                mkt = str(
+                    details.get("market")
+                    or ("NSE" if sym.endswith(".NS") else ("CRYPTO" if "/" in sym else ""))
+                ).upper()
+                if target_mkt and mkt and mkt != target_mkt:
                     continue
-                reason = str((a.get("details") or {}).get("reason", "Rejected by TradeGuard"))
+                if target_mkt and not mkt:
+                    continue
+                reason = str(details.get("reason", "Rejected by TradeGuard"))
                 date_str, time_str = _parse_iso_ist(a.get("created_at"))
                 rows.append(
                     {
@@ -389,19 +544,30 @@ def get_ohlcv(symbol: str, market: str = "indian"):
     try:
         clean_symbol = symbol.strip().upper()
         clean_market = market.lower()
+        intraday_nse = clean_market == "indian" and config.is_nse_intraday_enabled()
         if clean_market == "indian":
-            df = indian_market.fetch_ohlcv(clean_symbol, period_days=90)
+            if intraday_nse:
+                df = indian_market.fetch_ohlcv(
+                    clean_symbol,
+                    period_days=14,
+                    interval=config.NSE_INTRADAY_INTERVAL,
+                )
+            else:
+                df = indian_market.fetch_ohlcv(clean_symbol, period_days=90)
         else:
             df = crypto_market.fetch_ohlcv(clean_symbol, timeframe="1d", limit=60)
 
-        dedup = {}
+        dedup: dict[str | int, dict[str, Any]] = {}
         for index, row in zip(df.index, df.to_dict("records"), strict=True):
-            fmt_fn = getattr(index, "strftime", None)
-            time_str = fmt_fn("%Y-%m-%d") if callable(fmt_fn) else str(index)[:10]
+            if intraday_nse and hasattr(index, "timestamp"):
+                bar_key: str | int = int(index.timestamp())
+            else:
+                fmt_fn = getattr(index, "strftime", None)
+                bar_key = fmt_fn("%Y-%m-%d") if callable(fmt_fn) else str(index)[:10]
             raw_vol = row.get("volume", 0)
             vol_val = float(raw_vol) if raw_vol is not None else 0.0
-            dedup[time_str] = {
-                "time": time_str,
+            dedup[bar_key] = {
+                "time": bar_key,
                 "open": config.round_price(float(row["open"])),
                 "high": config.round_price(float(row["high"])),
                 "low": config.round_price(float(row["low"])),
@@ -419,7 +585,7 @@ class ScanRequest(BaseModel):
     market_type: str = "indian"  # "indian" or "crypto"
 
 
-@app.post("/api/scan")
+@app.post("/api/scan", dependencies=[Depends(_require_scan_auth)])
 async def scan_symbol(req: ScanRequest):
     """
     Executes the full 8-agent pipeline for a single asset.
@@ -439,20 +605,36 @@ async def scan_symbol(req: ScanRequest):
     )
 
     try:
-        # Run guarded fail-closed pipeline asynchronously so API enforces TradeGuard & Supabase
+        # Serialize & run all blocking market/DB/guard calls in threadpool worker
+        def _run_locked_scan() -> dict[str, Any]:
+            with scheduler._SCAN_LOCK:
+                res = run_guarded_pipeline(symbol, market)
+                consensus = res.get("consensus", {})
+                tech = res.get("agent_1_technical", {})
+                price = tech.get("latest_price", 0) or res.get("proposal", {}).get("entry_price", 0)
+                vol_alert = check_volatility(symbol, price, market)
+                risk_exec = res.get("agent_4_risk_execution", {})
+                live_portfolio = _build_supabase_portfolio(market) or risk_exec.get("portfolio_status", {})
+                return {
+                    "res": res,
+                    "consensus": consensus,
+                    "tech": tech,
+                    "price": price,
+                    "vol_alert": vol_alert,
+                    "risk_exec": risk_exec,
+                    "live_portfolio": live_portfolio,
+                }
+
         loop = asyncio.get_running_loop()
-        res = await loop.run_in_executor(None, run_guarded_pipeline, symbol, market)
-
-        consensus = res.get("consensus", {})
-        tech = res.get("agent_1_technical", {})
-        price = tech.get("latest_price", 0) or res.get("proposal", {}).get("entry_price", 0)
-
-        # Check volatility
-        vol_alert = check_volatility(symbol, price, market)
-
-        risk_exec = res.get("agent_4_risk_execution", {})
+        bundle = await loop.run_in_executor(None, _run_locked_scan)
+        res = bundle["res"]
+        consensus = bundle["consensus"]
+        tech = bundle["tech"]
+        price = bundle["price"]
+        vol_alert = bundle["vol_alert"]
+        risk_exec = bundle["risk_exec"]
         trade_record = risk_exec.get("execution", {}).get("trade_record")
-        live_portfolio = _build_supabase_portfolio(market) or risk_exec.get("portfolio_status", {})
+        live_portfolio = bundle["live_portfolio"]
 
         output = {
             "symbol": symbol,

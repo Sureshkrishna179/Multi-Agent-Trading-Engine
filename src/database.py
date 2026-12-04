@@ -179,7 +179,7 @@ class DatabaseClient:
             }
 
     def update_bot_state(self, fields: dict[str, Any]) -> dict[str, Any]:
-        """Update singleton bot_state fields with UTC timestamp."""
+        """Update singleton bot_state fields with UTC timestamp; fail closed on schema mismatch."""
         payload = {**fields, "updated_at": datetime.now(timezone.utc).isoformat()}
         try:
             resp = self._execute_with_retry(
@@ -191,19 +191,24 @@ class DatabaseClient:
         except DatabaseUnavailableError as exc:
             msg = str(exc)
             if (
-                "cash_balance_inr" in payload or "cash_balance_usdt" in payload
+                "cash_balance_inr" in payload or "cash_balance_usdt" in payload or "last_pnl_reset_date" in payload
             ) and ("PGRST204" in msg or "column" in msg.lower()):
-                fallback_payload = {
-                    k: v
-                    for k, v in payload.items()
-                    if k not in ("cash_balance_inr", "cash_balance_usdt")
-                }
-                resp = self._execute_with_retry(
-                    "update_bot_state_legacy",
-                    lambda c: c.table("bot_state").update(fallback_payload).eq("id", 1).execute(),
+                self._fail_closed = True
+                self._fail_reason = (
+                    "Supabase bot_state schema outdated (missing INR/USDT/reset columns) — "
+                    "run migrations/upgrade_schema.sql in Supabase SQL Editor."
                 )
-                rows = getattr(resp, "data", None) or []
-                return dict(rows[0]) if rows else fallback_payload
+                logger.critical(self._fail_reason)
+                raise DatabaseUnavailableError(self._fail_reason) from exc
+            raise
+
+    def reset_daily_pnl(self, ist_date_str: str) -> dict[str, Any]:
+        """Reset daily_pnl to 0.0 for the new IST trading day."""
+        try:
+            return self.update_bot_state({"daily_pnl": 0.0, "last_pnl_reset_date": ist_date_str})
+        except DatabaseUnavailableError as exc:
+            if "last_pnl_reset_date" in str(exc):
+                return self.update_bot_state({"daily_pnl": 0.0})
             raise
 
     def set_paused(self, paused: bool, reason: str = "") -> dict[str, Any]:
@@ -284,12 +289,319 @@ class DatabaseClient:
             **record,
             "agent_reasoning": redact_secrets(str(record.get("agent_reasoning", ""))),
         }
-        resp = self._execute_with_retry(
-            "insert_trade_log",
-            lambda c: c.table("trade_logs").insert(clean_record).execute(),
-        )
+        try:
+            resp = self._execute_with_retry(
+                "insert_trade_log",
+                lambda c: c.table("trade_logs").insert(clean_record).execute(),
+            )
+        except DatabaseUnavailableError as exc:
+            msg = str(exc)
+            if "PGRST204" in msg or "column" in msg.lower():
+                legacy_record = {
+                    k: v
+                    for k, v in clean_record.items()
+                    if k not in ("pnl_native", "pnl_usd", "is_exit")
+                }
+                resp = self._execute_with_retry(
+                    "insert_trade_log_legacy",
+                    lambda c: c.table("trade_logs").insert(legacy_record).execute(),
+                )
+            else:
+                raise
         rows = getattr(resp, "data", None) or []
         return dict(rows[0]) if rows else clean_record
+
+    def execute_trade_atomic(
+        self,
+        *,
+        symbol: str,
+        market: str,
+        action: str,
+        price: float,
+        quantity: float,
+        stop_loss: float,
+        take_profit: float,
+        momentum_score: float,
+        fee_native: float,
+        pnl_native: float,
+        pnl_usd: float,
+        daily_pnl_delta_usd: float,
+        risk_level: str,
+        agent_reasoning: str,
+        mode: str,
+        idempotency_key: str,
+        max_open_positions: int = 5,
+        switch_out_id: str | None = None,
+        switch_credit_market: str | None = None,
+        switch_credit_native: float = 0.0,
+    ) -> dict[str, Any]:
+        """
+        Execute trade entry (+ optional momentum switch close) atomically.
+        Uses Postgres ACID RPC `execute_trade_atomic` when available, falling back
+        to a serialized lock with compensating rollback for in-memory tests.
+        """
+        client = self._get_client()
+        if callable(getattr(client, "rpc", None)):
+            rpc_params = {
+                "p_symbol": symbol,
+                "p_market": market.upper(),
+                "p_action": action.upper(),
+                "p_price": float(price),
+                "p_quantity": float(quantity),
+                "p_stop_loss": float(stop_loss),
+                "p_take_profit": float(take_profit),
+                "p_momentum_score": float(momentum_score),
+                "p_fee_native": float(fee_native),
+                "p_pnl_native": float(pnl_native),
+                "p_pnl_usd": float(pnl_usd),
+                "p_daily_pnl_delta_usd": float(daily_pnl_delta_usd),
+                "p_risk_level": risk_level.upper(),
+                "p_agent_reasoning": redact_secrets(str(agent_reasoning)),
+                "p_mode": mode.upper(),
+                "p_idempotency_key": idempotency_key,
+                "p_max_open_positions": int(max_open_positions),
+                "p_switch_out_id": switch_out_id,
+                "p_switch_credit_market": switch_credit_market.upper() if switch_credit_market else None,
+                "p_switch_credit_native": float(switch_credit_native),
+            }
+            try:
+                resp = self._execute_with_retry(
+                    "execute_trade_atomic",
+                    lambda c: c.rpc("execute_trade_atomic", rpc_params).execute(),
+                )
+                data = getattr(resp, "data", None)
+                if isinstance(data, dict):
+                    return data
+            except DatabaseUnavailableError as exc:
+                msg = str(exc).lower()
+                if "pgrst202" not in msg and "could not find the function" not in msg:
+                    raise
+
+        with self._lock:
+            state = self.get_bot_state()
+            if not state.get("db_healthy", True) or state.get("is_paused", False):
+                raise RuntimeError(state.get("pause_reason") or "Bot paused prior to execution.")
+            if self.has_idempotency_key(idempotency_key):
+                raise RuntimeError(f"Duplicate idempotency_key {idempotency_key}")
+
+            cash_inr = float(state.get("cash_balance_inr", config.DEFAULT_PAPER_CASH_INR))
+            cash_usdt = float(state.get("cash_balance_usdt", state.get("cash_balance", config.DEFAULT_PAPER_CASH_USDT)))
+            daily_pnl_usd = float(state.get("daily_pnl", 0.0))
+
+            switched_pos = None
+            if switch_out_id:
+                open_rows = self.get_open_positions()
+                switched_pos = next((p for p in open_rows if str(p.get("id")) == str(switch_out_id)), None)
+                if switched_pos is None:
+                    raise RuntimeError(f"Momentum switch target {switch_out_id} is no longer OPEN.")
+                credit_mkt = (switch_credit_market or str(switched_pos.get("market", market))).upper()
+                if credit_mkt == "NSE":
+                    cash_inr += float(switch_credit_native)
+                else:
+                    cash_usdt += float(switch_credit_native)
+                self.close_position(str(switch_out_id))
+
+            open_after = self.get_open_positions()
+            if len(open_after) >= max_open_positions:
+                if switched_pos is not None:
+                    self._restore_open_position(str(switch_out_id))
+                raise RuntimeError(f"MAX_OPEN_POSITIONS ({len(open_after)}/{max_open_positions}) reached.")
+
+            if any(
+                str(p.get("symbol", "")).upper() == symbol.upper()
+                and str(p.get("side", "")).upper() == action.upper()
+                for p in open_after
+            ):
+                if switched_pos is not None:
+                    self._restore_open_position(str(switch_out_id))
+                raise RuntimeError(f"Duplicate OPEN position exists for {symbol} ({action}).")
+
+            notional = float(price) * float(quantity)
+            if market.upper() == "NSE":
+                if cash_inr + 1e-6 < (notional + float(fee_native)):
+                    if switched_pos is not None:
+                        self._restore_open_position(str(switch_out_id))
+                    raise RuntimeError(f"Insufficient INR cash ({cash_inr:.2f} < {notional + fee_native:.2f}).")
+                new_cash_inr = max(0.0, cash_inr - notional - float(fee_native))
+                new_cash_usdt = max(0.0, cash_usdt)
+            else:
+                if cash_usdt + 1e-6 < (notional + float(fee_native)):
+                    if switched_pos is not None:
+                        self._restore_open_position(str(switch_out_id))
+                    raise RuntimeError(f"Insufficient USDT cash ({cash_usdt:.4f} < {notional + fee_native:.4f}).")
+                new_cash_inr = max(0.0, cash_inr)
+                new_cash_usdt = max(0.0, cash_usdt - notional - float(fee_native))
+
+            inserted_pos = self.insert_position(
+                {
+                    "symbol": symbol,
+                    "market": market.upper(),
+                    "side": action.upper(),
+                    "entry_price": float(price),
+                    "quantity": float(quantity),
+                    "stop_loss": float(stop_loss),
+                    "take_profit": float(take_profit),
+                    "momentum_score": float(momentum_score),
+                    "status": "OPEN",
+                    "mode": mode.upper(),
+                }
+            )
+            try:
+                trade_rec = self.insert_trade_log(
+                    {
+                        "idempotency_key": idempotency_key,
+                        "symbol": symbol,
+                        "market": market.upper(),
+                        "action": action.upper(),
+                        "price": float(price),
+                        "quantity": float(quantity),
+                        "fee": float(fee_native),
+                        "pnl": round(float(pnl_usd), 4),
+                        "pnl_native": round(float(pnl_native), 4),
+                        "pnl_usd": round(float(pnl_usd), 4),
+                        "is_exit": False,
+                        "risk_level": risk_level.upper(),
+                        "agent_reasoning": agent_reasoning,
+                        "mode": mode.upper(),
+                    }
+                )
+            except Exception:
+                if inserted_pos.get("id"):
+                    self.close_position(str(inserted_pos["id"]))
+                if switched_pos is not None:
+                    self._restore_open_position(str(switch_out_id))
+                raise
+
+            self.update_bot_state(
+                {
+                    "cash_balance": round(new_cash_usdt, 4),
+                    "cash_balance_inr": round(new_cash_inr, 2),
+                    "cash_balance_usdt": round(new_cash_usdt, 4),
+                    "daily_pnl": round(daily_pnl_usd + float(daily_pnl_delta_usd), 4),
+                    "consecutive_errors": 0,
+                }
+            )
+            return {
+                "position": inserted_pos,
+                "trade_record": trade_rec,
+                "cash_balance_inr": round(new_cash_inr, 2),
+                "cash_balance_usdt": round(new_cash_usdt, 4),
+            }
+
+    def close_position_atomic(
+        self,
+        *,
+        position_id: str,
+        market: str,
+        exit_action: str,
+        exit_price: float,
+        exit_qty: float,
+        exit_fee_native: float,
+        net_proceeds_native: float,
+        pnl_native: float,
+        pnl_usd: float,
+        agent_reasoning: str,
+        mode: str,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        """Close an OPEN position, log exit trade, and credit wallet cash atomically."""
+        client = self._get_client()
+        if callable(getattr(client, "rpc", None)):
+            rpc_params = {
+                "p_position_id": str(position_id),
+                "p_exit_action": exit_action.upper(),
+                "p_exit_price": float(exit_price),
+                "p_exit_qty": float(exit_qty),
+                "p_exit_fee_native": float(exit_fee_native),
+                "p_net_proceeds_native": float(net_proceeds_native),
+                "p_pnl_native": float(pnl_native),
+                "p_pnl_usd": float(pnl_usd),
+                "p_agent_reasoning": redact_secrets(str(agent_reasoning)),
+                "p_mode": mode.upper(),
+                "p_idempotency_key": idempotency_key,
+            }
+            try:
+                resp = self._execute_with_retry(
+                    "close_position_atomic",
+                    lambda c: c.rpc("close_position_atomic", rpc_params).execute(),
+                )
+                data = getattr(resp, "data", None)
+                if isinstance(data, dict):
+                    return data
+            except DatabaseUnavailableError as exc:
+                msg = str(exc).lower()
+                if "pgrst202" not in msg and "could not find the function" not in msg:
+                    raise
+
+        with self._lock:
+            if self.has_idempotency_key(idempotency_key):
+                return {"already_closed": True}
+            open_rows = self.get_open_positions()
+            pos = next((p for p in open_rows if str(p.get("id")) == str(position_id)), None)
+            if pos is None:
+                return {"already_closed": True}
+
+            state = self.get_bot_state()
+            cash_inr = float(state.get("cash_balance_inr", config.DEFAULT_PAPER_CASH_INR))
+            cash_usdt = float(state.get("cash_balance_usdt", state.get("cash_balance", config.DEFAULT_PAPER_CASH_USDT)))
+            daily_pnl_usd = float(state.get("daily_pnl", 0.0))
+
+            mkt_upper = str(pos.get("market", market)).upper()
+            if mkt_upper == "NSE":
+                cash_inr = max(0.0, cash_inr + float(net_proceeds_native))
+            else:
+                cash_usdt = max(0.0, cash_usdt + float(net_proceeds_native))
+
+            self.close_position(str(position_id))
+            try:
+                trade_rec = self.insert_trade_log(
+                    {
+                        "idempotency_key": idempotency_key,
+                        "symbol": str(pos.get("symbol", "")),
+                        "market": mkt_upper,
+                        "action": exit_action.upper(),
+                        "price": float(exit_price),
+                        "quantity": float(exit_qty),
+                        "fee": float(exit_fee_native),
+                        "pnl": round(float(pnl_usd), 4),
+                        "pnl_native": round(float(pnl_native), 4),
+                        "pnl_usd": round(float(pnl_usd), 4),
+                        "is_exit": True,
+                        "risk_level": "LOW",
+                        "agent_reasoning": agent_reasoning,
+                        "mode": mode.upper(),
+                    }
+                )
+            except Exception:
+                self._restore_open_position(str(position_id))
+                raise
+
+            self.update_bot_state(
+                {
+                    "cash_balance": round(cash_usdt, 4),
+                    "cash_balance_inr": round(cash_inr, 2),
+                    "cash_balance_usdt": round(cash_usdt, 4),
+                    "daily_pnl": round(daily_pnl_usd + float(pnl_usd), 4),
+                }
+            )
+            return {
+                "already_closed": False,
+                "position": pos,
+                "trade_record": trade_rec,
+                "cash_balance_inr": round(cash_inr, 2),
+                "cash_balance_usdt": round(cash_usdt, 4),
+            }
+
+    def _restore_open_position(self, position_id: str) -> None:
+        """Best-effort rollback if a multi-step non-RPC close/open needs reverting."""
+        try:
+            self._execute_with_retry(
+                "restore_open_position",
+                lambda c: c.table("positions").update({"status": "OPEN", "closed_at": None}).eq("id", position_id).execute(),
+                critical=False,
+            )
+        except Exception:
+            pass
 
     def get_recent_trade_logs(self, limit: int = 50) -> list[dict[str, Any]]:
         """Return newest trade_logs entries."""
@@ -303,20 +615,38 @@ class DatabaseClient:
         self,
         since_utc: datetime,
         actions: tuple[str, ...] = ("BUY", "SELL"),
+        entry_only: bool = True,
+        market: str | None = None,
     ) -> int:
-        """Count executed trades since the given UTC timestamp."""
+        """Count executed trades since UTC timestamp (excluding SL/TP exits when entry_only=True)."""
         since_iso = since_utc.isoformat()
-        resp = self._execute_with_retry(
-            "count_trades_since",
-            lambda c: (
+
+        def _query(c: Any) -> Any:
+            q = (
                 c.table("trade_logs")
-                .select("id")
+                .select("id, idempotency_key, action, market, is_exit, agent_reasoning")
                 .in_("action", list(actions))
                 .gte("created_at", since_iso)
-                .execute()
-            ),
-        )
-        return len(getattr(resp, "data", None) or [])
+            )
+            if market:
+                q = q.eq("market", market.upper())
+            return q.limit(10000).execute()
+
+        resp = self._execute_with_retry("count_trades_since", _query)
+        rows = getattr(resp, "data", None) or []
+        if not entry_only:
+            return len(rows)
+
+        count = 0
+        for r in rows:
+            if r.get("is_exit") is True:
+                continue
+            idem = str(r.get("idempotency_key", ""))
+            reason = str(r.get("agent_reasoning", ""))
+            if idem.startswith("EXIT-") or reason.startswith(("[SL_HIT]", "[TP_HIT]", "[INTRADAY_SQUAREOFF]")):
+                continue
+            count += 1
+        return count
 
     def get_last_symbol_trade_time(self, symbol: str) -> datetime | None:
         """Return UTC timestamp of the most recent BUY/SELL for symbol, if any."""

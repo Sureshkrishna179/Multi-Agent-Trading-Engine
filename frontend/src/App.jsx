@@ -8,10 +8,37 @@ import ZoneB_AgentCommittee from './components/ZoneB_AgentCommittee';
 import ZoneC_DebateFeed from './components/ZoneC_DebateFeed';
 import ZoneD_TradeLedger from './components/ZoneD_TradeLedger';
 
-import { 
-  MOCK_WATCHLISTS, MOCK_PORTFOLIO, MOCK_TRADES, 
-  MOCK_COMMITTEE_DATA, generateCandles 
+import {
+  MOCK_WATCHLISTS, MOCK_PORTFOLIO, MOCK_TRADES,
+  MOCK_COMMITTEE_DATA, generateCandles
 } from './mockData';
+
+const IS_DEMO_MODE = import.meta.env.VITE_DEMO_MODE === "true";
+const DEFAULT_INDIAN_WATCHLIST = ["RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "ICICIBANK.NS"].map(
+  (symbol) => ({ symbol, market: "NSE", price: 0, change: 0 })
+);
+const DEFAULT_CRYPTO_WATCHLIST = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "XRP/USDT", "BNB/USDT"].map(
+  (symbol) => ({ symbol, market: "CRYPTO", price: 0, change: 0 })
+);
+const EMPTY_PORTFOLIO = {
+  available_capital: 0,
+  deployed_capital: 0,
+  total_equity: 0,
+  daily_pnl: 0,
+  open_positions: 0,
+  total_trades: 0,
+  max_daily_loss_pct: 3.0,
+};
+const EMPTY_COMMITTEE = {
+  consensus: { score: 0, action: "HOLD", strength: "IDLE" },
+  agent_4_risk: { approved: false, status: "PENDING", details: "Click Scan Asset or Screener to run analysis" },
+};
+const EMPTY_DEBATE = {
+  bull: "Select a trade row or run a scan to inspect Agent 6 Bull thesis.",
+  bear: "Select a trade row or run a scan to inspect Agent 6 Bear counter-argument.",
+  judge: "No live scan executed yet in this session.",
+  model_used: "IDLE",
+};
 
 const isDevVite = typeof window !== "undefined" && window.location.port === "5173";
 const API_BASE = isDevVite ? "http://localhost:8000" : "";
@@ -106,17 +133,20 @@ function buildCommitteeData(data) {
 export default function App() {
   const [market, setMarket] = useState("indian"); // "indian" | "crypto"
   const [activeSymbol, setActiveSymbol] = useState("RELIANCE.NS");
-  const [trades, setTrades] = useState(MOCK_TRADES);
-  const [selectedTrade, setSelectedTrade] = useState(MOCK_TRADES[0]); // Default inspect Trade #1
+  const [watchlists, setWatchlists] = useState(
+    IS_DEMO_MODE ? MOCK_WATCHLISTS : { indian: DEFAULT_INDIAN_WATCHLIST, crypto: DEFAULT_CRYPTO_WATCHLIST }
+  );
+  const [trades, setTrades] = useState(IS_DEMO_MODE ? MOCK_TRADES : []);
+  const [selectedTrade, setSelectedTrade] = useState(IS_DEMO_MODE ? MOCK_TRADES[0] : null);
   const [candles, setCandles] = useState([]);
-  const [portfolio, setPortfolio] = useState(MOCK_PORTFOLIO.indian);
-  const [committeeData, setCommitteeData] = useState(MOCK_COMMITTEE_DATA);
-  const [activeDebate, setActiveDebate] = useState(MOCK_TRADES[0].debate);
+  const [portfolio, setPortfolio] = useState(IS_DEMO_MODE ? MOCK_PORTFOLIO.indian : EMPTY_PORTFOLIO);
+  const [committeeData, setCommitteeData] = useState(IS_DEMO_MODE ? MOCK_COMMITTEE_DATA : EMPTY_COMMITTEE);
+  const [activeDebate, setActiveDebate] = useState(IS_DEMO_MODE ? MOCK_TRADES[0].debate : EMPTY_DEBATE);
   const [isScanning, setIsScanning] = useState(false);
   const [isScreening, setIsScreening] = useState(false);
   const [screenResults, setScreenResults] = useState({ indian: null, crypto: null });
   const [livePrices, setLivePrices] = useState({});
-  const [latency, setLatency] = useState("1.84s");
+  const [latency, setLatency] = useState("—");
   const [wsConnected, setWsConnected] = useState(false);
   const [executionMode, setExecutionMode] = useState("PAPER");
   const [errorBanner, setErrorBanner] = useState(null);
@@ -127,10 +157,10 @@ export default function App() {
   activeSymbolRef.current = activeSymbol;
   marketRef.current = market;
 
-  const currentWatchlist = market === "indian" ? MOCK_WATCHLISTS.indian : MOCK_WATCHLISTS.crypto;
+  const currentWatchlist = market === "indian" ? watchlists.indian : watchlists.crypto;
   const currency = market === "indian" ? "₹" : "$";
 
-  // Load execution mode once on mount
+  // Load execution mode and configured watchlists once on mount
   useEffect(() => {
     fetch(`${API_BASE}/api/health`)
       .then(r => (r.ok ? r.json() : null))
@@ -138,46 +168,76 @@ export default function App() {
         if (data?.mode) setExecutionMode(data.mode);
       })
       .catch(() => {});
+
+    fetch(`${API_BASE}/api/watchlists`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (data?.indian?.length && data?.crypto?.length) {
+          setWatchlists({
+            indian: data.indian.map(symbol => ({ symbol, market: "NSE", price: 0, change: 0 })),
+            crypto: data.crypto.map(symbol => ({ symbol, market: "CRYPTO", price: 0, change: 0 })),
+          });
+        }
+      })
+      .catch(() => {});
   }, []);
 
   // Switch default symbol when market changes
   useEffect(() => {
-    const list = market === "indian" ? MOCK_WATCHLISTS.indian : MOCK_WATCHLISTS.crypto;
+    const list = market === "indian" ? watchlists.indian : watchlists.crypto;
     const savedTop = screenResults[market]?.top_picks?.[0]?.symbol;
-    setActiveSymbol(savedTop || list[0].symbol);
-    setPortfolio(market === "indian" ? MOCK_PORTFOLIO.indian : MOCK_PORTFOLIO.crypto);
+    setActiveSymbol(savedTop || list[0]?.symbol || (market === "indian" ? "RELIANCE.NS" : "BTC/USDT"));
+    if (IS_DEMO_MODE) {
+      setPortfolio(market === "indian" ? MOCK_PORTFOLIO.indian : MOCK_PORTFOLIO.crypto);
+    } else {
+      setPortfolio(EMPTY_PORTFOLIO);
+    }
     setErrorBanner(null);
 
     const refreshLiveData = () => {
       fetch(`${API_BASE}/api/portfolio?market=${market}`)
-        .then(r => (r.ok ? r.json() : null))
+        .then(r => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.json();
+        })
         .then(data => {
           if (data && data.available_capital !== undefined) {
             setPortfolio(prev => ({
               ...prev,
               available_capital: data.available_capital,
+              deployed_capital: data.deployed_capital ?? prev.deployed_capital ?? 0,
+              total_equity: data.total_equity ?? data.available_capital,
               daily_pnl: data.daily_pnl,
               open_positions: data.open_positions,
-              total_trades: data.total_trades
+              total_trades: data.total_trades,
+              max_daily_loss_pct: data.max_daily_loss_pct ?? prev.max_daily_loss_pct ?? 3.0,
             }));
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          if (!IS_DEMO_MODE) {
+            setErrorBanner("Live portfolio endpoint unavailable — verify backend / Supabase connection.");
+          }
+        });
 
       fetch(`${API_BASE}/api/trades?market=${market}`)
-        .then(r => (r.ok ? r.json() : null))
+        .then(r => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.json();
+        })
         .then(data => {
           if (!data || !Array.isArray(data.trades)) return;
-          if (data.source === "supabase") {
+          if (IS_DEMO_MODE && data.source !== "supabase" && data.trades.length === 0) {
+            setTrades(MOCK_TRADES);
+          } else {
             setTrades(data.trades);
-          } else if (data.trades.length > 0) {
-            setTrades(() => {
-              const liveIds = new Set(data.trades.map(t => t.id));
-              return [...data.trades, ...MOCK_TRADES.filter(t => !liveIds.has(t.id))];
-            });
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          if (!IS_DEMO_MODE) {
+            setTrades([]);
+          }
+        });
     };
 
     refreshLiveData();
@@ -192,19 +252,29 @@ export default function App() {
     }
     const controller = new AbortController();
     fetch(`${API_BASE}/api/ohlcv?symbol=${encodeURIComponent(activeSymbol)}&market=${market}`, { signal: controller.signal })
-      .then(r => (r.ok ? r.json() : null))
+      .then(r => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then(data => {
         if (data?.candles && data.candles.length > 0) {
           setCandles(data.candles);
-        } else {
+        } else if (IS_DEMO_MODE) {
           const asset = currentWatchlist.find(a => a.symbol === activeSymbol);
           setCandles(generateCandles(asset ? asset.price : 2900));
+        } else {
+          setCandles([]);
         }
       })
       .catch((err) => {
         if (err?.name === "AbortError") return;
-        const asset = currentWatchlist.find(a => a.symbol === activeSymbol);
-        setCandles(generateCandles(asset ? asset.price : 2900));
+        if (IS_DEMO_MODE) {
+          const asset = currentWatchlist.find(a => a.symbol === activeSymbol);
+          setCandles(generateCandles(asset ? asset.price : 2900));
+        } else {
+          setCandles([]);
+          setErrorBanner(`Failed loading live OHLCV candles for ${activeSymbol}`);
+        }
       });
     return () => controller.abort();
   }, [activeSymbol, market]);
@@ -221,9 +291,12 @@ export default function App() {
       setPortfolio(prev => ({
         ...prev,
         available_capital: data.portfolio.available_capital ?? prev.available_capital,
+        deployed_capital: data.portfolio.deployed_capital ?? prev.deployed_capital ?? 0,
+        total_equity: data.portfolio.total_equity ?? data.portfolio.available_capital ?? prev.total_equity,
         daily_pnl: data.portfolio.daily_pnl ?? prev.daily_pnl,
         open_positions: data.portfolio.open_positions ?? prev.open_positions,
         total_trades: data.portfolio.total_trades ?? prev.total_trades,
+        max_daily_loss_pct: data.portfolio.max_daily_loss_pct ?? prev.max_daily_loss_pct ?? 3.0,
       }));
     }
     if (data.price > 0 && data.symbol) {
@@ -310,13 +383,30 @@ export default function App() {
     setErrorBanner(null);
 
     try {
-      const res = await fetch(`${API_BASE}/api/scan`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ symbol: sym, market_type: targetMarket })
-      });
+      const executeScanFetch = async (pinValue) => {
+        const headers = { "Content-Type": "application/json" };
+        if (pinValue) headers["X-Dashboard-Pin"] = pinValue;
+        return fetch(`${API_BASE}/api/scan`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ symbol: sym, market_type: targetMarket }),
+        });
+      };
+
+      const savedPin = typeof window !== "undefined" ? window.sessionStorage.getItem("dashboard_pin") || "" : "";
+      let res = await executeScanFetch(savedPin);
+      if (res.status === 401 && typeof window !== "undefined") {
+        const entered = window.prompt("Enter Dashboard PIN to authorize live scan:") || "";
+        if (entered.trim()) {
+          window.sessionStorage.setItem("dashboard_pin", entered.trim());
+          res = await executeScanFetch(entered.trim());
+        }
+      }
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 401 && typeof window !== "undefined") {
+          window.sessionStorage.removeItem("dashboard_pin");
+        }
         setErrorBanner(data?.detail || `Scan failed for ${sym} (${res.status})`);
         return;
       }

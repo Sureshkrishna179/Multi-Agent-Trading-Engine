@@ -72,8 +72,8 @@ def prune_strategies(
             cached = _load_cache(market_type)
             if cached:
                 print("   ⚡ Using Cached Optimizer Results (0% CPU).")
-                StrategyRegistry.set_blacklist(cached.get("blacklist", []))
-                return cached["result"]
+                StrategyRegistry.set_blacklist(cached.get("blacklist", []), market_type=market_type)
+                return dict(cached["result"])
 
         if df is None or len(df) < 40:
             print("   ⚠️ Not enough data to run historical optimizer.")
@@ -125,7 +125,7 @@ def prune_strategies(
                 if win_rate < 0.50:
                     blacklist.append(s.name)
 
-        StrategyRegistry.set_blacklist(blacklist)
+        StrategyRegistry.set_blacklist(blacklist, market_type=market_type)
 
         result = {
             "total_tested": total_strategies,

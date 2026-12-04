@@ -5,12 +5,13 @@ Pulls sentiment from News, Reddit, Twitter, and Crypto sources.
 Combines scores using weighted averages defined in config.
 """
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+import time
 from typing import Any
 
+# Import active sources to trigger registration
 import src.agents.sentiment_sources.coingecko_source  # noqa: F401
-
-# Import all sources to trigger registration
+import src.agents.sentiment_sources.news_rss  # noqa: F401
 from src import config
 from src.agents.sentiment_sources import SentimentSourceRegistry
 
@@ -33,31 +34,44 @@ def analyze(symbol: str, market_type: str = "indian") -> dict[str, Any]:
     category_counts = {}
 
     if active_sources:
-        with ThreadPoolExecutor(max_workers=min(4, len(active_sources))) as pool:
+        pool = ThreadPoolExecutor(max_workers=min(4, len(active_sources)))
+        try:
             futures = {
                 pool.submit(source.evaluate, symbol, market_type): source
                 for source in active_sources
             }
-            for future in as_completed(futures):
+            done, pending = wait(futures.keys(), timeout=6.5)
+            for future in done:
                 source = futures[future]
                 try:
-                    res = future.result(timeout=6.0)
+                    res = future.result()
                 except Exception as e:
                     res = {
                         "score": None,
                         "source": source.name,
                         "category": source.category,
                         "data_points": 0,
-                        "status": f"TIMEOUT: {e}",
+                        "status": f"ERROR: {e}",
                     }
                 results.append(res)
-
-                if res.get("score") is None:
-                    continue
-
-                cat = res["category"]
-                category_scores[cat] = category_scores.get(cat, 0.0) + res["score"]
-                category_counts[cat] = category_counts.get(cat, 0) + 1
+                if res.get("score") is not None:
+                    cat = res["category"]
+                    category_scores[cat] = category_scores.get(cat, 0.0) + res["score"]
+                    category_counts[cat] = category_counts.get(cat, 0) + 1
+            for future in pending:
+                future.cancel()
+                source = futures[future]
+                results.append(
+                    {
+                        "score": None,
+                        "source": source.name,
+                        "category": source.category,
+                        "data_points": 0,
+                        "status": "TIMEOUT",
+                    }
+                )
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     # Average scores within each category
     final_category_scores = {}

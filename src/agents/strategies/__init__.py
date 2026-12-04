@@ -200,18 +200,40 @@ class StrategyRegistry:
     """
     Global registry of all trading strategies.
     Strategies auto-register via BaseStrategy.__init_subclass__.
+    Blacklists are isolated per market ('indian', 'crypto', 'default').
     """
     _strategies: dict[str, type[BaseStrategy]] = {}
-    _blacklist: list[str] = []
+    _blacklists: dict[str, set[str]] = {}
 
     @classmethod
-    def set_blacklist(cls, names: list[str]) -> None:
-        """Set the list of currently unprofitable strategies to skip."""
-        cls._blacklist = names
+    def _norm_market(cls, market_type: str | None) -> str:
+        raw = (market_type or "default").strip().lower()
+        if raw in ("indian", "nse"):
+            return "indian"
+        if raw in ("crypto", "binance"):
+            return "crypto"
+        return "default"
 
     @classmethod
-    def get_blacklist(cls) -> list[str]:
-        return cls._blacklist
+    def set_blacklist(cls, names: list[str], market_type: str = "default") -> None:
+        """Set the list of currently unprofitable strategies to skip for a market."""
+        cls._blacklists[cls._norm_market(market_type)] = set(names or [])
+
+    @classmethod
+    def get_blacklist(cls, market_type: str = "default") -> list[str]:
+        """Return sorted blacklisted strategy names for a market."""
+        mkt = cls._norm_market(market_type)
+        blocked = cls._blacklists.get(mkt)
+        if blocked is None:
+            blocked = cls._blacklists.get("default", set())
+        return sorted(blocked)
+
+    @classmethod
+    def _blocked_set(cls, market_type: str = "default") -> set[str]:
+        mkt = cls._norm_market(market_type)
+        if mkt in cls._blacklists:
+            return cls._blacklists[mkt]
+        return cls._blacklists.get("default", set())
 
     @classmethod
     def register(cls, strategy_class: type[BaseStrategy]) -> None:
@@ -219,21 +241,24 @@ class StrategyRegistry:
         cls._strategies[strategy_class.name] = strategy_class
 
     @classmethod
-    def get_all(cls) -> list[BaseStrategy]:
+    def get_all(cls, market_type: str = "default") -> list[BaseStrategy]:
         """Get instances of all registered strategies, ignoring blacklisted ones."""
-        return [s() for name, s in cls._strategies.items() if name not in cls._blacklist]
+        blocked = cls._blocked_set(market_type)
+        return [s() for name, s in cls._strategies.items() if name not in blocked]
 
     @classmethod
-    def get_by_category(cls, category: str) -> list[BaseStrategy]:
+    def get_by_category(cls, category: str, market_type: str = "default") -> list[BaseStrategy]:
         """Get instances of strategies in a specific category, ignoring blacklisted ones."""
-        return [s() for name, s in cls._strategies.items() if s.category == category and name not in cls._blacklist]
+        blocked = cls._blocked_set(market_type)
+        return [s() for name, s in cls._strategies.items() if s.category == category and name not in blocked]
 
     @classmethod
-    def get_for_regime(cls, regime: MarketRegime) -> list[BaseStrategy]:
+    def get_for_regime(cls, regime: MarketRegime, market_type: str = "default") -> list[BaseStrategy]:
         """Get strategies suitable for a specific market regime, ignoring blacklisted ones."""
+        blocked = cls._blocked_set(market_type)
         result = []
         for name, strategy_class in cls._strategies.items():
-            if name in cls._blacklist:
+            if name in blocked:
                 continue
             # If no suitable_regimes specified, strategy works in all regimes
             if not strategy_class.suitable_regimes or regime in strategy_class.suitable_regimes:

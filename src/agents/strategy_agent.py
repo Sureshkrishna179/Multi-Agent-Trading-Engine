@@ -29,7 +29,7 @@ from src.agents.strategies import (
     classify_market_regime,
 )
 
-# Import all strategy modules to trigger auto-registration (111 strategies)
+# Import all strategy modules to trigger auto-registration
 for _strategy_module in (
     "candlestick_patterns",  # 31 strategies
     "trend_following",       # 15 strategies
@@ -39,6 +39,7 @@ for _strategy_module in (
     "chart_patterns",        # 15 strategies
     "mean_reversion",        # 5 strategies
     "sentiment_hybrid",      # 10 strategies
+    "institutional",         # 3 ICT strategies
 ):
     importlib.import_module(f"src.agents.strategies.{_strategy_module}")
 
@@ -66,22 +67,24 @@ def run_all_strategies(
     df: pd.DataFrame,
     sentiment_data: dict | None = None,
     regime: MarketRegime | None = None,
+    market_type: str = "default",
 ) -> list[StrategySignal]:
     """
-    Run all 111 registered strategies against current data.
+    Run all registered strategies against current data.
 
     Args:
         df: OHLCV DataFrame with computed indicators.
         sentiment_data: Output from Agent 2.
         regime: Pre-classified market regime (if None, strategies run in all-regime mode).
+        market_type: Market identifier used for isolated optimizer blacklist lookup.
 
     Returns:
         List of StrategySignal results from all strategies.
     """
     if regime:
-        strategies = StrategyRegistry.get_for_regime(regime)
+        strategies = StrategyRegistry.get_for_regime(regime, market_type=market_type)
     else:
-        strategies = StrategyRegistry.get_all()
+        strategies = StrategyRegistry.get_all(market_type=market_type)
 
     results = []
     for strategy in strategies:
@@ -294,20 +297,25 @@ def analyze(
     sentiment_data: dict,
     current_price: float,
     df: pd.DataFrame | None = None,
+    market_type: str | None = None,
 ) -> dict:
     """
-    Full Agent 3 pipeline — 111-strategy confluence engine.
+    Full Agent 3 pipeline — strategy confluence engine.
 
     Args:
         technical_data: Output from Agent 1 (technical_agent.analyze).
         sentiment_data: Output from Agent 2 (sentiment_agent.analyze).
         current_price: Latest market price.
         df: Full OHLCV DataFrame with indicators (for strategy evaluation).
+        market_type: Optional market identifier ('indian' / 'crypto').
 
     Returns:
         Complete trade proposal payload.
     """
     symbol = technical_data.get("symbol", "")
+    resolved_market = market_type or (
+        "crypto" if "/" in symbol else ("indian" if symbol.endswith(".NS") else "default")
+    )
     atr = technical_data.get("indicators", {}).get("atr_14")
 
     # Fallback to HOLD if dataframe or valid price is unavailable
@@ -332,8 +340,8 @@ def analyze(
     # Step 2: Classify market regime
     regime = classify_market_regime(df, sentiment_data)
 
-    # Step 3: Run all 111 strategies
-    all_signals = run_all_strategies(df, sentiment_data, regime)
+    # Step 3: Run all strategies scoped to market blacklist
+    all_signals = run_all_strategies(df, sentiment_data, regime, market_type=resolved_market)
 
     # Step 4: Score confluence
     confluence = score_confluence(all_signals)

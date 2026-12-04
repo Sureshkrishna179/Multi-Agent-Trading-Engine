@@ -207,29 +207,41 @@ def estimate_fee(market: str, notional: float, side: str = "BUY") -> float:
     """
     Calculate single-side transaction fees in the asset's native currency:
       - CRYPTO (Binance Spot): 0.1% per side (USDT).
-      - NSE (Indian Equity Delivery): brokerage + 0.1% STT + exchange + SEBI + GST
+      - NSE SWING (Delivery): brokerage + 0.1% STT each side + exchange + SEBI + GST
         + 0.015% buy stamp duty + ₹18 flat DP charge on SELL (INR).
+      - NSE INTRADAY (MIS): brokerage + 0.025% STT sell-only + exchange + SEBI + GST
+        + 0.003% buy stamp duty + ₹0 DP charge (INR).
     """
     if notional <= 0:
         return 0.0
     if market == "CRYPTO":
         return round(notional * config.BINANCE_SPOT_FEE_PCT, 6)
 
+    is_intraday = config.is_nse_intraday_enabled()
+    is_buy = side.upper() == "BUY"
+    is_sell = side.upper() == "SELL"
+
     brokerage = min(20.0, notional * 0.0003)
-    stt = notional * 0.001  # 0.1% equity delivery STT each side
     exchange_txn = notional * 0.0000325
     sebi = notional * 0.000001
     gst = 0.18 * (brokerage + exchange_txn + sebi)
-    is_buy = side.upper() == "BUY"
-    stamp = notional * 0.00015 if is_buy else 0.0
-    dp_charge = config.NSE_DP_CHARGE_INR if side.upper() == "SELL" else 0.0
+
+    if is_intraday:
+        stt = (notional * 0.00025) if is_sell else 0.0
+        stamp = (notional * 0.00003) if is_buy else 0.0
+        dp_charge = 0.0
+    else:
+        stt = notional * 0.001
+        stamp = (notional * 0.00015) if is_buy else 0.0
+        dp_charge = config.NSE_DP_CHARGE_INR if is_sell else 0.0
+
     return round(brokerage + stt + exchange_txn + sebi + gst + stamp + dp_charge, 4)
 
 
 def estimate_round_trip_cost(market: str, notional: float) -> float:
     """
     Estimate full round-trip cost (BUY + SELL + slippage buffer) in native currency:
-      - NSE delivery: BUY fee + SELL fee (incl. ₹18 DP charge, STT both sides, stamp duty, GST)
+      - NSE (delivery or intraday): BUY fee + SELL fee
       - CRYPTO spot: 0.1% BUY + 0.1% SELL + 0.1% slippage buffer
     """
     if notional <= 0:
@@ -407,7 +419,18 @@ def evaluate_trade_guard(
 
     cash_inr = float(bot_state.get("cash_balance_inr", config.DEFAULT_PAPER_CASH_INR))
     cash_usdt = float(bot_state.get("cash_balance_usdt", bot_state.get("cash_balance", config.DEFAULT_PAPER_CASH_USDT)))
-    total_equity_usd = cash_usdt + (cash_inr / max(1e-6, float(config.USD_INR_RATE)))
+    open_positions = db.get_open_positions()
+    open_cost_usd = sum(
+        amount_to_usd(
+            str(p.get("market", "CRYPTO")).upper(),
+            float(p.get("entry_price", 0.0) or 0.0) * float(p.get("quantity", 0.0) or 0.0),
+        )
+        for p in open_positions
+    )
+    total_equity_usd = max(
+        0.0,
+        cash_usdt + amount_to_usd("NSE", cash_inr) + open_cost_usd + float(unrealized_pnl),
+    )
     daily_pnl = float(bot_state.get("daily_pnl", 0.0))
     consecutive_errors = int(bot_state.get("consecutive_errors", 0))
 
@@ -579,13 +602,12 @@ def evaluate_trade_guard(
             severity="WARNING",
         )
 
-    # 4d. Spot-Only Short Guard for CRYPTO
-    open_positions = db.get_open_positions()
-    if (
-        proposal.market == "CRYPTO"
-        and proposal.action == "SELL"
-        and not config.is_crypto_short_enabled()
-    ):
+    # 4d. Spot-Only Short Guard (CRYPTO & NSE unless shorting explicitly enabled)
+    short_blocked_market = (
+        (proposal.market == "CRYPTO" and not config.is_crypto_short_enabled())
+        or (proposal.market == "NSE" and not config.is_nse_short_enabled())
+    )
+    if proposal.action == "SELL" and short_blocked_market:
         has_open_long = any(
             str(p.get("symbol", "")).upper() == proposal.symbol.upper()
             and str(p.get("side", "")).upper() == "BUY"
@@ -594,8 +616,8 @@ def evaluate_trade_guard(
         )
         if not has_open_long:
             return _reject_malfunction(
-                f"Spot-only short guard blocked SELL for {proposal.symbol}: "
-                "no OPEN long position and ALLOW_CRYPTO_SHORT=NO.",
+                f"Spot-only short guard blocked SELL for {proposal.symbol} ({proposal.market}): "
+                "no OPEN long position and naked shorting is disabled.",
                 proposal.symbol,
                 db,
                 notifier=None,
@@ -682,6 +704,12 @@ def evaluate_trade_guard(
         )
 
     max_order_value_native = wallet_cash * config.MAX_POSITION_SIZE_PCT
+    risk_per_unit = abs(proposal.entry_price - proposal.stop_loss)
+    if risk_per_unit > 0 and config.MAX_RISK_PER_TRADE > 0:
+        max_risk_budget = wallet_cash * config.MAX_RISK_PER_TRADE
+        risk_capped_notional = (max_risk_budget / risk_per_unit) * proposal.entry_price
+        max_order_value_native = min(max_order_value_native, risk_capped_notional)
+
     if proposal.market == "CRYPTO":
         quantity = round(max_order_value_native / proposal.entry_price, 6)
     else:
@@ -728,19 +756,58 @@ def evaluate_trade_guard(
     order_notional_usd = amount_to_usd(proposal.market, order_notional)
     est_entry_fee_usd = amount_to_usd(proposal.market, est_entry_fee)
 
-    # 8. Open Positions Cap & Momentum-Shift Fee Protection
+    # 8. Open Positions Cap & Same-Wallet Momentum-Shift Fee Protection
     risk_level = proposal.risk_level
     is_momentum_switch = False
     switch_out_id: str | None = None
+    estimated_switch_proceeds_native = 0.0
 
     if len(open_positions) >= config.MAX_OPEN_POSITIONS:
-        weakest = min(open_positions, key=lambda p: float(p.get("momentum_score", 0.0)))
+        same_market_open = [
+            p for p in open_positions if str(p.get("market", "")).upper() == proposal.market
+        ]
+        if not same_market_open:
+            skip_reason = (
+                f"Slots full ({len(open_positions)}/{config.MAX_OPEN_POSITIONS}) and no open {proposal.market} "
+                f"position available to switch into {currency_label}."
+            )
+            db.insert_trade_log(
+                {
+                    "idempotency_key": f"{idem_key}-SKIP",
+                    "symbol": proposal.symbol,
+                    "market": proposal.market,
+                    "action": "SWITCH_SKIPPED",
+                    "price": proposal.entry_price,
+                    "quantity": 0.0,
+                    "fee": 0.0,
+                    "pnl": 0.0,
+                    "risk_level": "LOW",
+                    "agent_reasoning": skip_reason,
+                    "mode": config.get_trading_mode(),
+                }
+            )
+            db.insert_audit_log(
+                event_type="GUARD_REJECTED",
+                severity="INFO",
+                symbol=proposal.symbol,
+                details={"reason": skip_reason},
+            )
+            return GuardDecision(
+                approved=False,
+                action="SWITCH_SKIPPED",
+                reason=skip_reason,
+                proposal=proposal,
+                idempotency_key=idem_key,
+            )
+
+        weakest = min(same_market_open, key=lambda p: float(p.get("momentum_score", 0.0)))
         weakest_score = float(weakest.get("momentum_score", 0.0))
         score_delta = proposal.momentum_score - weakest_score
 
         weakest_market = str(weakest.get("market", proposal.market))
         weakest_notional = float(weakest.get("entry_price", 0.0)) * float(weakest.get("quantity", 0.0))
         exit_fee_old = estimate_fee(weakest_market, weakest_notional, "SELL")
+        estimated_switch_proceeds_native = max(0.0, weakest_notional - exit_fee_old)
         exit_fee_old_usd = amount_to_usd(weakest_market, exit_fee_old)
         round_trip_fee_pct = (exit_fee_old_usd + est_entry_fee_usd) / max(order_notional_usd, 1e-9)
         expected_gain_pct = abs(proposal.take_profit - proposal.entry_price) / proposal.entry_price
@@ -791,7 +858,8 @@ def evaluate_trade_guard(
                 f"(delta={score_delta:+.2f}, expected gain={expected_gain_pct:.2%}).",
             )
 
-    if wallet_cash < (order_notional + est_entry_fee) and not is_momentum_switch:
+    available_after_switch = wallet_cash + (estimated_switch_proceeds_native if is_momentum_switch else 0.0)
+    if available_after_switch + 1e-9 < (order_notional + est_entry_fee):
         return _reject_malfunction(
             f"Insufficient available {currency_label} cash for order notional + estimated fee.",
             proposal.symbol,

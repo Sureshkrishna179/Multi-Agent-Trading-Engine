@@ -17,6 +17,8 @@ import pandas as pd
 _EXCHANGE_CACHE: dict[str, ccxt.Exchange] = {}
 _EXCHANGE_FAILURES: dict[str, float] = {}
 _EXCHANGE_LOCK = threading.Lock()
+_LAST_QUOTE_TS: dict[str, datetime] = {}
+_LAST_QUOTE_TS_LOCK = threading.Lock()
 FALLBACK_EXCHANGES = ["kucoin", "okx", "gateio", "bybit", "kraken"]
 
 
@@ -61,8 +63,23 @@ def _candidate_exchanges(primary: str) -> list[str]:
 
 
 def _mark_exchange_failure(ex_name: str, err: Exception):
-    if isinstance(err, (ccxt.NetworkError, ccxt.ExchangeNotAvailable, ccxt.RequestTimeout)):
+    if isinstance(
+        err,
+        (
+            ccxt.NetworkError,
+            ccxt.ExchangeNotAvailable,
+            ccxt.RequestTimeout,
+            ccxt.RateLimitExceeded,
+            ccxt.DDoSProtection,
+        ),
+    ):
         _EXCHANGE_FAILURES[ex_name] = time.time()
+
+
+def consume_quote_timestamp(symbol: str) -> datetime:
+    """Return and clear the real exchange UTC timestamp captured for symbol's latest quote."""
+    with _LAST_QUOTE_TS_LOCK:
+        return _LAST_QUOTE_TS.pop(symbol, None) or datetime.now(timezone.utc)
 
 
 def fetch_ohlcv(
@@ -112,6 +129,13 @@ def get_current_price(
             ticker = exchange.fetch_ticker(symbol)
             price = ticker.get("last") or ticker.get("close")
             if price is not None:
+                ts_ms = ticker.get("timestamp")
+                if ts_ms:
+                    ts_utc = datetime.fromtimestamp(float(ts_ms) / 1000.0, tz=timezone.utc)
+                else:
+                    ts_utc = datetime.now(timezone.utc)
+                with _LAST_QUOTE_TS_LOCK:
+                    _LAST_QUOTE_TS[symbol] = ts_utc
                 return float(price)
         except Exception as e:
             _mark_exchange_failure(ex_name, e)

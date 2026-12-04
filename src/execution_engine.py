@@ -10,6 +10,7 @@ Enforces the Double-Lock Live Guard:
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -17,6 +18,7 @@ import ccxt
 
 from src import config
 from src.database import DatabaseClient
+from src.market_data import fetch_live_ticker
 from src.security_audit import redact_secrets, sanitize_exception
 from src.trade_guard import (
     GuardDecision,
@@ -59,6 +61,15 @@ def _place_live_binance_order(
                 "timeout": 5000,
             }
         )
+
+    if hasattr(live_client, "amount_to_precision"):
+        try:
+            quantity = float(live_client.amount_to_precision(symbol, quantity))
+        except Exception:
+            pass
+
+    if quantity <= 0:
+        raise RuntimeError(f"Rounded live order quantity is <= 0 for {symbol}.")
 
     order = live_client.create_order(
         symbol=symbol,
@@ -112,33 +123,92 @@ def execute_decision(
     mode_label = "LIVE" if live_armed else "PAPER"
 
     try:
-        cash_inr = float(bot_state.get("cash_balance_inr", config.DEFAULT_PAPER_CASH_INR))
-        cash_usdt = float(
-            bot_state.get("cash_balance_usdt", bot_state.get("cash_balance", config.DEFAULT_PAPER_CASH_USDT))
-        )
-        daily_pnl_usd = float(bot_state.get("daily_pnl", 0.0))
-
-        # Handle approved mid-cycle momentum switch first (close weakest position)
+        switched_out_id: str | None = None
+        switched_market: str | None = None
+        switched_proceeds_native = 0.0
+        weak_gross_pnl = 0.0
+        switch_fee_native = 0.0
         switch_pnl_usd = 0.0
         switch_fee_usd = 0.0
+        live_switch_closed: dict[str, Any] | None = None
+
         if decision.is_momentum_switch and decision.switch_out_position_id:
             open_positions = db.get_open_positions()
             weakest = next(
                 (p for p in open_positions if str(p.get("id")) == decision.switch_out_position_id),
                 None,
             )
-            if weakest is not None:
-                weak_market = str(weakest.get("market", proposal.market)).upper()
-                weak_notional = float(weakest.get("entry_price", 0.0)) * float(weakest.get("quantity", 0.0))
-                switch_fee_native = estimate_fee(weak_market, weak_notional, "SELL")
-                net_proceeds_native = weak_notional - switch_fee_native
-                if weak_market == "NSE":
-                    cash_inr += net_proceeds_native
-                else:
-                    cash_usdt += net_proceeds_native
-                switch_fee_usd = amount_to_usd(weak_market, switch_fee_native)
-                daily_pnl_usd -= switch_fee_usd
-                db.close_position(decision.switch_out_position_id)
+            if weakest is None:
+                raise RuntimeError(
+                    f"Momentum switch position {decision.switch_out_position_id} is no longer OPEN."
+                )
+            weak_market = str(weakest.get("market", "")).upper()
+            if weak_market != proposal.market:
+                raise RuntimeError(
+                    f"Cross-wallet momentum switch blocked ({weak_market} -> {proposal.market})."
+                )
+            weak_sym = str(weakest.get("symbol", ""))
+            weak_entry = float(weakest.get("entry_price", 0.0))
+            weak_qty = float(weakest.get("quantity", 0.0))
+            weak_side = str(weakest.get("side", "BUY")).upper()
+            weak_exit_action = "SELL" if weak_side == "BUY" else "BUY"
+
+            try:
+                live_q = fetch_live_ticker(
+                    weak_sym,
+                    "indian" if weak_market == "NSE" else "crypto",
+                    fallback_prev_close=weak_entry,
+                )
+                weak_exit_price = float(live_q["live_price"])
+            except Exception:
+                weak_exit_price = weak_entry
+
+            weak_exit_notional = weak_exit_price * weak_qty
+            weak_entry_notional = weak_entry * weak_qty
+            switch_fee_native = estimate_fee(weak_market, weak_exit_notional, weak_exit_action)
+
+            if live_armed:
+                if weak_market != "CRYPTO":
+                    raise RuntimeError("LIVE mode currently supports Binance Spot CRYPTO orders only.")
+                weak_order = _place_live_binance_order(
+                    symbol=weak_sym,
+                    side=weak_exit_action,
+                    quantity=weak_qty,
+                    live_client=live_client,
+                )
+                weak_exit_price = float(weak_order.get("average") or weak_order.get("price") or weak_exit_price)
+                weak_exit_notional = weak_exit_price * weak_qty
+                weak_fee_info = weak_order.get("fee") or {}
+                if isinstance(weak_fee_info, dict) and weak_fee_info.get("cost") is not None:
+                    switch_fee_native = float(weak_fee_info["cost"])
+
+            if weak_side == "SELL":
+                weak_gross_pnl = (weak_entry - weak_exit_price) * weak_qty
+                switched_proceeds_native = weak_entry_notional + weak_gross_pnl - switch_fee_native
+            else:
+                weak_gross_pnl = (weak_exit_price - weak_entry) * weak_qty
+                switched_proceeds_native = weak_exit_notional - switch_fee_native
+
+            switched_out_id = str(decision.switch_out_position_id)
+            switched_market = weak_market
+            switch_pnl_usd = amount_to_usd(weak_market, weak_gross_pnl)
+            switch_fee_usd = amount_to_usd(weak_market, switch_fee_native)
+
+            if live_armed:
+                live_switch_closed = {
+                    "position_id": switched_out_id,
+                    "market": weak_market,
+                    "exit_action": weak_exit_action,
+                    "exit_price": weak_exit_price,
+                    "exit_qty": weak_qty,
+                    "exit_fee_native": round(switch_fee_native, 6),
+                    "net_proceeds_native": round(switched_proceeds_native, 6),
+                    "pnl_native": round(weak_gross_pnl - switch_fee_native, 4),
+                    "pnl_usd": round(switch_pnl_usd - switch_fee_usd, 4),
+                    "agent_reasoning": f"[MOMENTUM_SWITCH] Live-liquidated {weak_sym} @ {weak_exit_price}",
+                    "mode": mode_label,
+                    "idempotency_key": f"EXIT-{switched_out_id}-SWITCH",
+                }
 
         fill_price = proposal.entry_price
         fill_qty = decision.quantity
@@ -151,12 +221,21 @@ def execute_decision(
         if live_armed:
             if proposal.market != "CRYPTO":
                 raise RuntimeError("LIVE mode currently supports Binance Spot CRYPTO orders only.")
-            order_resp = _place_live_binance_order(
-                symbol=proposal.symbol,
-                side=proposal.action,
-                quantity=fill_qty,
-                live_client=live_client,
-            )
+            try:
+                order_resp = _place_live_binance_order(
+                    symbol=proposal.symbol,
+                    side=proposal.action,
+                    quantity=fill_qty,
+                    live_client=live_client,
+                )
+            except Exception:
+                # Reconcile DB if live switch sell succeeded before replacement order failed
+                if live_switch_closed is not None:
+                    try:
+                        db.close_position_atomic(**live_switch_closed)
+                    except Exception:
+                        pass
+                raise
             fill_price = float(order_resp.get("average") or order_resp.get("price") or fill_price)
             fill_qty = float(order_resp.get("filled") or fill_qty)
             notional_native = fill_price * fill_qty
@@ -165,54 +244,51 @@ def execute_decision(
                 fee_native = float(fee_info["cost"])
 
         fee_usd = amount_to_usd(proposal.market, fee_native)
-
-        db.insert_position(
-            {
-                "symbol": proposal.symbol,
-                "market": proposal.market,
-                "side": proposal.action,
-                "entry_price": fill_price,
-                "quantity": fill_qty,
-                "stop_loss": proposal.stop_loss,
-                "take_profit": proposal.take_profit,
-                "momentum_score": proposal.momentum_score,
-                "status": "OPEN",
-                "mode": mode_label,
-            }
+        net_entry_pnl_native = (
+            (weak_gross_pnl - switch_fee_native - fee_native)
+            if switched_out_id
+            else -fee_native
         )
+        net_entry_pnl_usd = switch_pnl_usd - switch_fee_usd - fee_usd
 
-        trade_record = db.insert_trade_log(
-            {
-                "idempotency_key": decision.idempotency_key,
-                "symbol": proposal.symbol,
-                "market": proposal.market,
-                "action": proposal.action,
-                "price": fill_price,
-                "quantity": fill_qty,
-                "fee": fee_native,
-                "pnl": round(switch_pnl_usd - fee_usd - switch_fee_usd, 4),
-                "risk_level": decision.risk_level,
-                "agent_reasoning": proposal.reasoning,
-                "mode": mode_label,
-            }
+        atomic_res = db.execute_trade_atomic(
+            symbol=proposal.symbol,
+            market=proposal.market,
+            action=proposal.action,
+            price=fill_price,
+            quantity=fill_qty,
+            stop_loss=proposal.stop_loss,
+            take_profit=proposal.take_profit,
+            momentum_score=proposal.momentum_score,
+            fee_native=round(fee_native, 6),
+            pnl_native=round(net_entry_pnl_native, 4),
+            pnl_usd=round(net_entry_pnl_usd, 4),
+            daily_pnl_delta_usd=round(net_entry_pnl_usd, 4),
+            risk_level=decision.risk_level,
+            agent_reasoning=proposal.reasoning,
+            mode=mode_label,
+            idempotency_key=decision.idempotency_key,
+            max_open_positions=config.MAX_OPEN_POSITIONS,
+            switch_out_id=switched_out_id,
+            switch_credit_market=switched_market,
+            switch_credit_native=round(switched_proceeds_native, 6),
         )
-
-        if proposal.market == "NSE":
-            new_cash_inr = max(0.0, cash_inr - notional_native - fee_native)
-            new_cash_usdt = max(0.0, cash_usdt)
-        else:
-            new_cash_inr = max(0.0, cash_inr)
-            new_cash_usdt = max(0.0, cash_usdt - notional_native - fee_native)
-
-        db.update_bot_state(
-            {
-                "cash_balance": round(new_cash_usdt, 4),
-                "cash_balance_inr": round(new_cash_inr, 2),
-                "cash_balance_usdt": round(new_cash_usdt, 4),
-                "daily_pnl": round(daily_pnl_usd - fee_usd, 4),
-                "consecutive_errors": 0,
-            }
-        )
+        trade_record = atomic_res.get("trade_record") or {
+            "idempotency_key": decision.idempotency_key,
+            "symbol": proposal.symbol,
+            "market": proposal.market,
+            "action": proposal.action,
+            "price": fill_price,
+            "quantity": fill_qty,
+            "fee": fee_native,
+            "pnl": round(net_entry_pnl_usd, 4),
+            "pnl_native": round(net_entry_pnl_native, 4),
+            "pnl_usd": round(net_entry_pnl_usd, 4),
+            "is_exit": False,
+            "risk_level": decision.risk_level,
+            "agent_reasoning": proposal.reasoning,
+            "mode": mode_label,
+        }
 
         if notifier is not None:
             notifier.notify_trade_executed(
@@ -268,3 +344,218 @@ def execute_decision(
             "action": "HOLD",
             "reason": redact_secrets(str(exc)),
         }
+
+
+def _close_single_position(
+    pos: dict[str, Any],
+    *,
+    trigger: str,
+    live_price: float,
+    db: DatabaseClient,
+    notifier: Any,
+    live_armed: bool,
+    mode_label: str,
+    live_client: Any = None,
+) -> dict[str, Any] | None:
+    """Close one OPEN position atomically with fee/PnL accounting and Telegram notice."""
+    pos_id = str(pos.get("id", ""))
+    sym = str(pos.get("symbol", ""))
+    market = str(pos.get("market", "CRYPTO")).upper()
+    entry = float(pos.get("entry_price", 0.0) or 0.0)
+    qty = float(pos.get("quantity", 0.0) or 0.0)
+    side = str(pos.get("side", "BUY")).upper()
+
+    exit_action = "SELL" if side == "BUY" else "BUY"
+    exit_idem_key = f"EXIT-{pos_id}-{trigger}"
+    if db.has_idempotency_key(exit_idem_key):
+        return None
+
+    exit_price = live_price
+    exit_notional = exit_price * qty
+    exit_fee = estimate_fee(market, exit_notional, exit_action)
+
+    if live_armed:
+        if market != "CRYPTO":
+            return None
+        order_resp = _place_live_binance_order(
+            symbol=sym,
+            side=exit_action,
+            quantity=qty,
+            live_client=live_client,
+        )
+        exit_price = float(order_resp.get("average") or order_resp.get("price") or exit_price)
+        exit_notional = exit_price * qty
+        fee_info = order_resp.get("fee") or {}
+        if isinstance(fee_info, dict) and fee_info.get("cost") is not None:
+            exit_fee = float(fee_info["cost"])
+
+    gross_pnl = (exit_price - entry) * qty if side == "BUY" else (entry - exit_price) * qty
+    net_pnl_native = gross_pnl - exit_fee
+    if side == "SELL":
+        net_proceeds_native = (entry * qty) + net_pnl_native
+    else:
+        net_proceeds_native = exit_notional - exit_fee
+
+    net_pnl_usd = amount_to_usd(market, net_pnl_native)
+    close_res = db.close_position_atomic(
+        position_id=pos_id,
+        market=market,
+        exit_action=exit_action,
+        exit_price=exit_price,
+        exit_qty=qty,
+        exit_fee_native=round(exit_fee, 6),
+        net_proceeds_native=round(net_proceeds_native, 6),
+        pnl_native=round(net_pnl_native, 4),
+        pnl_usd=round(net_pnl_usd, 4),
+        agent_reasoning=f"[{trigger}] Auto-closed {side} position @ {exit_price} (Entry: {entry})",
+        mode=mode_label,
+        idempotency_key=exit_idem_key,
+    )
+    if close_res.get("already_closed"):
+        return None
+
+    cur = "₹" if market == "NSE" else "$"
+    if notifier is not None:
+        notifier.send_raw(
+            f"[{mode_label}] POSITION CLOSED ({trigger})\n"
+            f"Asset: {sym} | Closed: {side} -> {exit_action}\n"
+            f"Entry: {cur}{entry} -> Exit: {cur}{exit_price} | Qty: {qty}\n"
+            f"Realized PnL (net fees): {cur}{net_pnl_native:+.4f}"
+        )
+    return {"symbol": sym, "trigger": trigger, "pnl": round(net_pnl_native, 4), "pnl_usd": round(net_pnl_usd, 4)}
+
+
+def monitor_open_positions(
+    db: DatabaseClient,
+    notifier: Any = None,
+    price_fetcher: Callable[[str, str], float] | None = None,
+    live_client: Any = None,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """
+    Monitor all OPEN positions against hard Stop-Loss & Take-Profit targets.
+    Closes triggered positions atomically, credits net proceeds to the separated
+    INR/USDT wallet, logs realized PnL, and sends Telegram confirmation.
+    """
+    state = db.get_bot_state()
+    if not state.get("db_healthy", True):
+        return {"checked": 0, "closed": 0, "skipped": True, "reason": "DB_UNAVAILABLE"}
+
+    open_positions = db.get_open_positions()
+    if not open_positions:
+        return {"checked": 0, "closed": 0, "skipped": False}
+
+    live_armed = config.is_live_trading_enabled()
+    mode_label = "LIVE" if live_armed else "PAPER"
+
+    checked = 0
+    closed_events: list[dict[str, Any]] = []
+
+    for pos in open_positions:
+        pos_id = str(pos.get("id", ""))
+        sym = str(pos.get("symbol", ""))
+        market = str(pos.get("market", "CRYPTO")).upper()
+        if not pos_id or not sym:
+            continue
+        if market == "NSE" and not is_nse_market_open(now_utc):
+            continue
+
+        checked += 1
+        entry = float(pos.get("entry_price", 0.0) or 0.0)
+        qty = float(pos.get("quantity", 0.0) or 0.0)
+        sl = float(pos.get("stop_loss", 0.0) or 0.0)
+        tp = float(pos.get("take_profit", 0.0) or 0.0)
+        side = str(pos.get("side", "BUY")).upper()
+        if entry <= 0 or qty <= 0:
+            continue
+
+        try:
+            if price_fetcher is not None:
+                live_price = float(price_fetcher(sym, market))
+            else:
+                q = fetch_live_ticker(sym, "indian" if market == "NSE" else "crypto", fallback_prev_close=entry)
+                live_price = float(q["live_price"])
+        except Exception as exc:
+            logger.warning("SL/TP monitor price check failed for %s: %s", sym, redact_secrets(str(exc)))
+            continue
+
+        trigger: str | None = None
+        if side == "BUY":
+            if sl > 0 and live_price <= sl:
+                trigger = "SL_HIT"
+            elif tp > 0 and live_price >= tp:
+                trigger = "TP_HIT"
+        elif side == "SELL":
+            if sl > 0 and live_price >= sl:
+                trigger = "SL_HIT"
+            elif tp > 0 and live_price <= tp:
+                trigger = "TP_HIT"
+
+        if trigger is None:
+            continue
+
+        closed_evt = _close_single_position(
+            pos,
+            trigger=trigger,
+            live_price=live_price,
+            db=db,
+            notifier=notifier,
+            live_armed=live_armed,
+            mode_label=mode_label,
+            live_client=live_client,
+        )
+        if closed_evt is not None:
+            closed_events.append(closed_evt)
+
+    return {"checked": checked, "closed": len(closed_events), "events": closed_events}
+
+
+def square_off_intraday_nse_positions(
+    db: DatabaseClient,
+    notifier: Any = None,
+    price_fetcher: Callable[[str, str], float] | None = None,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Flatten all open NSE positions prior to market close (15:08 IST) in INTRADAY mode."""
+    state = db.get_bot_state()
+    if not state.get("db_healthy", True):
+        return {"closed": 0, "skipped": True, "reason": "DB_UNAVAILABLE"}
+
+    open_nse = db.get_open_positions(market="NSE")
+    if not open_nse:
+        return {"closed": 0, "skipped": False, "events": []}
+
+    live_armed = config.is_live_trading_enabled()
+    mode_label = "LIVE" if live_armed else "PAPER"
+    events: list[dict[str, Any]] = []
+
+    for pos in open_nse:
+        pos_id = str(pos.get("id", ""))
+        sym = str(pos.get("symbol", ""))
+        entry = float(pos.get("entry_price", 0.0) or 0.0)
+        qty = float(pos.get("quantity", 0.0) or 0.0)
+        if not pos_id or not sym or entry <= 0 or qty <= 0:
+            continue
+        try:
+            if price_fetcher is not None:
+                live_price = float(price_fetcher(sym, "NSE"))
+            else:
+                q = fetch_live_ticker(sym, "indian", fallback_prev_close=entry)
+                live_price = float(q["live_price"])
+        except Exception as exc:
+            logger.warning("Intraday square-off ticker failed for %s (%s); using entry fallback.", sym, redact_secrets(str(exc)))
+            live_price = entry
+
+        evt = _close_single_position(
+            pos,
+            trigger="INTRADAY_SQUAREOFF",
+            live_price=live_price,
+            db=db,
+            notifier=notifier,
+            live_armed=live_armed,
+            mode_label=mode_label,
+        )
+        if evt is not None:
+            events.append(evt)
+
+    return {"closed": len(events), "skipped": False, "events": events}

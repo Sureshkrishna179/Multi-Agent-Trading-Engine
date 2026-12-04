@@ -33,6 +33,7 @@ from src.analytics.weekly_report import (
     record_daily_equity_snapshot,
 )
 from src.database import DatabaseClient, get_db
+from src.execution_engine import monitor_open_positions
 from src.notifier import TelegramNotifier, get_notifier
 from src.pipeline import run_guarded_pipeline
 from src.screener import screen_universe
@@ -45,6 +46,52 @@ IST = pytz.timezone("Asia/Kolkata")
 _SCAN_LOCK = threading.Lock()
 _SCHEDULER_LOCK = threading.Lock()
 _SCHEDULER: BackgroundScheduler | None = None
+
+
+def _ensure_daily_pnl_reset(db: DatabaseClient, now_utc: datetime | None = None) -> None:
+    """Reset bot_state.daily_pnl once per IST calendar day when crossing midnight."""
+    try:
+        state = db.get_bot_state()
+        if not state.get("db_healthy", True) or state.get("is_paused", False):
+            return
+        last_reset = state.get("last_pnl_reset_date")
+        if not last_reset:
+            return
+        today_ist = to_ist(now_utc).strftime("%Y-%m-%d")
+        if str(last_reset) < today_ist:
+            db.reset_daily_pnl(today_ist)
+            logger.info("Auto-reset daily_pnl for new IST date %s (previous: %s)", today_ist, last_reset)
+    except Exception as exc:
+        logger.warning("Daily PnL rollover check failed: %s", redact_secrets(str(exc)))
+
+
+def run_daily_pnl_reset_job(
+    db: DatabaseClient | None = None,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Midnight IST (00:01) cron job resetting daily_pnl to 0.0 for the new trading day."""
+    active_db = db or get_db()
+    today_ist = to_ist(now_utc).strftime("%Y-%m-%d")
+    res = active_db.reset_daily_pnl(today_ist)
+    logger.info("Reset daily_pnl to 0.0 for IST date %s", today_ist)
+    return res
+
+
+def run_intraday_squareoff_job(
+    db: DatabaseClient | None = None,
+    notifier: TelegramNotifier | None = None,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Square off open NSE positions at 15:08 IST when NSE_TRADING_STYLE=INTRADAY."""
+    from src.execution_engine import square_off_intraday_nse_positions
+
+    if not config.is_nse_intraday_enabled():
+        return {"skipped": True, "reason": "NSE_TRADING_STYLE is not INTRADAY"}
+    return square_off_intraday_nse_positions(
+        db=db or get_db(),
+        notifier=notifier or get_notifier(),
+        now_utc=now_utc,
+    )
 
 
 def _run_market_cycle(
@@ -61,6 +108,7 @@ def _run_market_cycle(
         return {"skipped": True, "reason": "Previous scan cycle still running."}
 
     try:
+        _ensure_daily_pnl_reset(active_db, now_utc=now_utc)
         bot_state = active_db.get_bot_state()
         if not bot_state.get("db_healthy", True) or bot_state.get("is_paused", False):
             reason = bot_state.get("pause_reason") or "Bot is paused."
@@ -79,6 +127,13 @@ def _run_market_cycle(
                 },
             )
             return {"skipped": True, "reason": "SKIPPED_MARKET_CLOSED"}
+
+        if market_key == "NSE" and config.is_nse_intraday_enabled():
+            if to_ist(now_utc).strftime("%H:%M") >= "15:00":
+                return {"skipped": True, "reason": "SKIPPED_INTRADAY_ENTRY_CUTOFF"}
+
+        # Settle any Stop-Loss / Take-Profit exits before scanning for new entries
+        monitor_open_positions(active_db, notifier=active_notifier, now_utc=now_utc)
 
         screen_market = "indian" if market_key == "NSE" else "crypto"
         run_field = "last_stock_run" if market_key == "NSE" else "last_crypto_run"
@@ -195,6 +250,14 @@ def run_weekly_report_job(
     return generate_and_send_weekly_report(db=db or get_db(), notifier=notifier or get_notifier())
 
 
+def run_position_monitor_job(
+    db: DatabaseClient | None = None,
+    notifier: TelegramNotifier | None = None,
+) -> dict[str, Any]:
+    """Check OPEN positions against hard Stop-Loss & Take-Profit targets."""
+    return monitor_open_positions(db=db or get_db(), notifier=notifier or get_notifier())
+
+
 def start_scheduler() -> BackgroundScheduler:
     """Initialize and start the singleton BackgroundScheduler (Asia/Kolkata)."""
     global _SCHEDULER
@@ -204,6 +267,15 @@ def start_scheduler() -> BackgroundScheduler:
 
         scheduler = BackgroundScheduler(timezone=IST)
 
+        # Daily PnL midnight reset: 00:01 IST every day
+        scheduler.add_job(
+            run_daily_pnl_reset_job,
+            trigger=CronTrigger(hour=0, minute=1, timezone=IST),
+            id="daily_pnl_midnight_reset",
+            max_instances=1,
+            coalesce=True,
+            replace_existing=True,
+        )
         # Morning Market Regime Brief: Mon-Fri at 09:00 IST
         scheduler.add_job(
             run_morning_regime_job,
@@ -213,20 +285,40 @@ def start_scheduler() -> BackgroundScheduler:
             coalesce=True,
             replace_existing=True,
         )
-        # Indian Stocks (NSE): Mon-Fri at 09:30, 11:30, 13:30 IST
+        if config.is_nse_intraday_enabled():
+            # Indian Stocks Intraday (NSE): Mon-Fri 15-min interval during market hours
+            scheduler.add_job(
+                run_stock_scan_cycle,
+                trigger=IntervalTrigger(minutes=15, timezone=IST),
+                id="nse_intraday_scan",
+                max_instances=1,
+                coalesce=True,
+                replace_existing=True,
+            )
+        else:
+            # Indian Stocks Swing (NSE): Mon-Fri at 09:30, 11:30, 13:30 IST
+            scheduler.add_job(
+                run_stock_scan_cycle,
+                trigger=CronTrigger(day_of_week="mon-fri", hour="9,11,13", minute="30", timezone=IST),
+                id="nse_scan_30m_slots",
+                max_instances=1,
+                coalesce=True,
+                replace_existing=True,
+            )
+            # Indian Stocks Swing (NSE): Mon-Fri at 15:00 IST
+            scheduler.add_job(
+                run_stock_scan_cycle,
+                trigger=CronTrigger(day_of_week="mon-fri", hour="15", minute="0", timezone=IST),
+                id="nse_scan_1500_slot",
+                max_instances=1,
+                coalesce=True,
+                replace_existing=True,
+            )
+        # Intraday Auto Square-Off (Mon-Fri at 15:08 IST — no-op in SWING mode)
         scheduler.add_job(
-            run_stock_scan_cycle,
-            trigger=CronTrigger(day_of_week="mon-fri", hour="9,11,13", minute="30", timezone=IST),
-            id="nse_scan_30m_slots",
-            max_instances=1,
-            coalesce=True,
-            replace_existing=True,
-        )
-        # Indian Stocks (NSE): Mon-Fri at 15:00 IST
-        scheduler.add_job(
-            run_stock_scan_cycle,
-            trigger=CronTrigger(day_of_week="mon-fri", hour="15", minute="0", timezone=IST),
-            id="nse_scan_1500_slot",
+            run_intraday_squareoff_job,
+            trigger=CronTrigger(day_of_week="mon-fri", hour=15, minute=8, timezone=IST),
+            id="nse_intraday_squareoff",
             max_instances=1,
             coalesce=True,
             replace_existing=True,
@@ -236,6 +328,15 @@ def start_scheduler() -> BackgroundScheduler:
             run_crypto_scan_cycle,
             trigger=IntervalTrigger(minutes=max(1, config.CRYPTO_SCAN_INTERVAL_MIN), timezone=IST),
             id="crypto_scan_interval",
+            max_instances=1,
+            coalesce=True,
+            replace_existing=True,
+        )
+        # Automated Stop-Loss / Take-Profit Exit Monitor every 5 minutes
+        scheduler.add_job(
+            run_position_monitor_job,
+            trigger=IntervalTrigger(minutes=5, timezone=IST),
+            id="position_sl_tp_monitor",
             max_instances=1,
             coalesce=True,
             replace_existing=True,

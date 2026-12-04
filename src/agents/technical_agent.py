@@ -257,6 +257,7 @@ def analyze(df: pd.DataFrame, symbol: str = "") -> dict:
             "breakout": {"breakout": False, "direction": "NONE"},
             "candlestick_patterns": [],
             "technical_score": 0.0,
+            "signal": "HOLD",
         }
 
     # Step 1: Compute all indicators on a clean copy
@@ -265,6 +266,8 @@ def analyze(df: pd.DataFrame, symbol: str = "") -> dict:
     # Step 2: Get the latest row for snapshot
     latest = df.iloc[-1]
     adx_val = round(float(latest["adx"]), 2) if pd.notna(latest.get("adx")) else None
+    tech_score = compute_technical_score(df)
+    tech_signal = "BUY" if tech_score > 0.15 else ("SELL" if tech_score < -0.15 else "HOLD")
 
     # Step 3: Build the output payload
     payload = {
@@ -308,7 +311,8 @@ def analyze(df: pd.DataFrame, symbol: str = "") -> dict:
         "trend": determine_trend(df),
         "breakout": detect_breakout(df),
         "candlestick_patterns": detect_candlestick_patterns(df),
-        "technical_score": compute_technical_score(df),
+        "technical_score": tech_score,
+        "signal": tech_signal,
     }
 
     return payload

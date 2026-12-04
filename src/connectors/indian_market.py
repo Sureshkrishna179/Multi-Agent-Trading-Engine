@@ -9,9 +9,19 @@ Dhan HQ) can be plugged in by extending this module.
 """
 
 from datetime import datetime, timedelta, timezone
+import threading
 
 import pandas as pd
 import yfinance as yf
+
+_LAST_QUOTE_TS: dict[str, datetime] = {}
+_LAST_QUOTE_TS_LOCK = threading.Lock()
+
+
+def consume_quote_timestamp(symbol: str) -> datetime:
+    """Return and clear the latest NSE quote UTC timestamp captured for symbol."""
+    with _LAST_QUOTE_TS_LOCK:
+        return _LAST_QUOTE_TS.pop(symbol, None) or datetime.now(timezone.utc)
 
 
 def fetch_ohlcv(
@@ -56,42 +66,43 @@ def fetch_ohlcv(
 
 def get_current_price(symbol: str) -> float:
     """
-    Get the latest available price for an Indian equity ticker.
-
-    Args:
-        symbol: Yahoo Finance ticker (e.g. "RELIANCE.NS").
-
-    Returns:
-        Latest close price as a float.
+    Get the latest available price for an Indian equity ticker and record true bar timestamp.
     """
     ticker = yf.Ticker(symbol)
+    now_utc = datetime.now(timezone.utc)
+
+    # Prefer 1m bars for accurate intraday tick timestamping during NSE hours
+    try:
+        hist_1m = ticker.history(period="1d", interval="1m")
+        if hist_1m is not None and not hist_1m.empty:
+            idx_ts = hist_1m.index[-1]
+            if hasattr(idx_ts, "to_pydatetime"):
+                bar_dt = idx_ts.to_pydatetime()
+                if bar_dt.tzinfo is None:
+                    bar_dt = bar_dt.replace(tzinfo=timezone.utc)
+                else:
+                    bar_dt = bar_dt.astimezone(timezone.utc)
+                quote_ts = min(now_utc, bar_dt + timedelta(minutes=1))
+            else:
+                quote_ts = now_utc
+            with _LAST_QUOTE_TS_LOCK:
+                _LAST_QUOTE_TS[symbol] = quote_ts
+            return float(hist_1m["Close"].iloc[-1])
+    except Exception:
+        pass
+
     hist = ticker.history(period="1d")
     if hist.empty:
         raise ValueError(f"Could not fetch current price for {symbol}.")
+    with _LAST_QUOTE_TS_LOCK:
+        _LAST_QUOTE_TS[symbol] = now_utc
     return float(hist["Close"].iloc[-1])
 
 
 def get_market_status() -> str:
     """
-    Check if Indian equity markets are currently open.
-    NSE/BSE trading hours: 9:15 AM – 3:30 PM IST (Mon–Fri).
-
-    Returns:
-        "OPEN" or "CLOSED"
+    Check if Indian equity markets are currently open (IST Mon-Fri minus NSE holidays).
     """
+    from src.trade_guard import is_nse_market_open
 
-    now_utc = datetime.now(timezone.utc)
-    # IST = UTC + 5:30
-    ist_offset = timedelta(hours=5, minutes=30)
-    now_ist = now_utc + ist_offset
-
-    # Weekend check
-    if now_ist.weekday() >= 5:  # Saturday=5, Sunday=6
-        return "CLOSED"
-
-    market_open = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
-    market_close = now_ist.replace(hour=15, minute=30, second=0, microsecond=0)
-
-    if market_open <= now_ist <= market_close:
-        return "OPEN"
-    return "CLOSED"
+    return "OPEN" if is_nse_market_open() else "CLOSED"

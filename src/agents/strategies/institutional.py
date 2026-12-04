@@ -22,6 +22,7 @@ class FairValueGapStrategy(BaseStrategy):
     A Bearish FVG occurs when the high of candle 3 is lower than the low of candle 1.
     """
 
+    name = "Fair Value Gap (ICT)"
     category = "institutional"
     description = "Fair Value Gap / Imbalance mitigation"
     suitable_regimes = [
@@ -80,6 +81,7 @@ class OrderBlockStrategy(BaseStrategy):
     Bearish OB: The last bullish candle before a strong bearish impulse.
     """
 
+    name = "Order Block Mitigation (ICT)"
     category = "institutional"
     description = "Institutional Order Block mitigation"
     suitable_regimes = [
@@ -156,6 +158,7 @@ class LiquiditySweepStrategy(BaseStrategy):
     Price breaks a significant high/low but immediately rejects and closes back inside the range.
     """
 
+    name = "Liquidity Sweep Rejection (ICT)"
     category = "institutional"
     description = "Swing high/low liquidity sweep rejection"
     suitable_regimes = [MarketRegime.VOLATILE, MarketRegime.RANGING]

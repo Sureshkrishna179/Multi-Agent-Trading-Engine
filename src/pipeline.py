@@ -13,7 +13,7 @@ aborts fail-closed (HOLD / REJECTED), logs to audit_logs, and alerts Telegram.
 from __future__ import annotations
 
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from typing import Any
 
@@ -37,6 +37,7 @@ from src.notifier import TelegramNotifier, get_notifier, truncate_on_word_bounda
 from src.security_audit import redact_secrets, sanitize_exception
 from src.trade_guard import (
     MarketSnapshot,
+    amount_to_usd,
     evaluate_trade_guard,
     record_feed_failure,
 )
@@ -125,17 +126,27 @@ def propose_trade(
         _run_optimizer,
     ]
 
-    with ThreadPoolExecutor(max_workers=5, thread_name_prefix="agent") as executor:
+    executor = ThreadPoolExecutor(max_workers=5, thread_name_prefix="agent")
+    try:
         futures = {executor.submit(task): task.__name__ for task in parallel_tasks}
-        for future in as_completed(futures):
+        done, pending = wait(futures.keys(), timeout=25.0)
+        for future in done:
             task_name = futures[future]
             try:
-                key, result = future.result(timeout=25.0)
+                key, result = future.result()
                 parallel_results[key] = result
             except Exception as exc:
                 print(f"   ❌ Parallel agent '{task_name}' failed: {redact_secrets(str(exc))}")
                 result_key = task_result_keys[task_name]
                 parallel_results[result_key] = _get_fallback(task_name)
+        for future in pending:
+            future.cancel()
+            task_name = futures[future]
+            print(f"   ❌ Parallel agent '{task_name}' timed out after 25s")
+            result_key = task_result_keys[task_name]
+            parallel_results[result_key] = _get_fallback(task_name)
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
     tech_result = parallel_results.get("agent_1_technical", {})
     sent_result = parallel_results.get("agent_2_sentiment", {})
@@ -145,8 +156,22 @@ def propose_trade(
 
     # Sequential Layer: Agent 3 -> Agent 6 -> Mathematical Consensus
     df_enriched = technical_agent.compute_indicators(df.copy())
-    strat_result = strategy_agent.analyze(tech_result, sent_result, current_price, df=df_enriched)
-    debate_result = debate_agent.debate(symbol, tech_result, sent_result, strat_result, fund_result)
+    strat_result = strategy_agent.analyze(
+        tech_result,
+        sent_result,
+        current_price,
+        df=df_enriched,
+        market_type=("indian" if is_indian else "crypto"),
+    )
+    debate_result = debate_agent.debate(
+        symbol,
+        tech_result,
+        sent_result,
+        strat_result,
+        fund_result,
+        ml_data=ml_result,
+        opt_data=opt_result,
+    )
 
     raw_results: dict[str, Any] = {
         "symbol": symbol,
@@ -195,10 +220,15 @@ def propose_trade(
 
     sent_score = float(sent_result.get("sentiment_score", 50.0) or 50.0)
     sent_action = "BUY" if sent_score >= 60 else ("SELL" if sent_score <= 40 else "HOLD")
+    tech_score_val = float(tech_result.get("technical_score", 0.0) or 0.0)
+    tech_sig = str(
+        tech_result.get("signal")
+        or ("BUY" if tech_score_val > 0.15 else ("SELL" if tech_score_val < -0.15 else "HOLD"))
+    ).upper()
     agent_votes = {
-        "technical": str(tech_result.get("signal", "HOLD")).upper(),
+        "technical": tech_sig,
         "sentiment": sent_action,
-        "fundamental": str(fund_result.get("signal", "HOLD")).upper(),
+        "fundamental": str(fund_result.get("recommendation", "HOLD")).upper(),
         "ml": str(ml_result.get("action", "HOLD")).upper(),
         "strategy": str(strat_result.get("action", "HOLD")).upper(),
     }
@@ -227,6 +257,31 @@ def propose_trade(
     raw_results["ml_health"] = get_model_health()
     raw_results["pipeline_time_seconds"] = round(time.time() - pipeline_start, 2)
     return proposal_dict, verified_snapshot, raw_results
+
+
+def _compute_portfolio_unrealized_usd(db: DatabaseClient) -> float:
+    """Compute live floating unrealized PnL in USD across OPEN positions (best-effort)."""
+    try:
+        positions = db.get_open_positions()
+    except Exception:
+        return 0.0
+    total_usd = 0.0
+    for pos in positions:
+        sym = str(pos.get("symbol", ""))
+        mkt = str(pos.get("market", "CRYPTO")).upper()
+        entry = float(pos.get("entry_price", 0.0) or 0.0)
+        qty = float(pos.get("quantity", 0.0) or 0.0)
+        side = str(pos.get("side", "BUY")).upper()
+        if not sym or entry <= 0 or qty <= 0:
+            continue
+        try:
+            q = fetch_live_ticker(sym, "indian" if mkt == "NSE" else "crypto", fallback_prev_close=entry)
+            live_px = float(q["live_price"])
+        except Exception:
+            continue
+        gross = (entry - live_px) * qty if side == "SELL" else (live_px - entry) * qty
+        total_usd += amount_to_usd(mkt, gross)
+    return round(total_usd, 4)
 
 
 def run_guarded_pipeline(
@@ -282,6 +337,7 @@ def run_guarded_pipeline(
                 )
 
         if decision is None:
+            unrealized_usd = _compute_portfolio_unrealized_usd(active_db) if snapshot is None else 0.0
             decision = evaluate_trade_guard(
                 raw_proposal=proposal_dict,
                 snapshot=verified_snapshot,
@@ -289,6 +345,7 @@ def run_guarded_pipeline(
                 notifier=active_notifier,
                 idempotency_key=idempotency_key,
                 now_utc=now_utc,
+                unrealized_pnl=unrealized_usd,
             )
 
         abs_score = abs(float(proposal_dict.get("weighted_score", 0.0) or 0.0))

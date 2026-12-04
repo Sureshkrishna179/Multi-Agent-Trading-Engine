@@ -31,12 +31,10 @@ if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
 from src import config
+from src.agents.ml_agent import FEATURE_COLS, extract_features
 
 try:
     import joblib
-    import ta.momentum
-    import ta.trend
-    import ta.volatility
     import xgboost as xgb
     from sklearn.metrics import accuracy_score
     from sklearn.model_selection import train_test_split
@@ -48,16 +46,6 @@ except ImportError as e:
 
 MODEL_DIR = ".models"
 REPORT_FILE = os.path.join(MODEL_DIR, "training_report.json")
-
-# Must match FEATURE_COLS in src/agents/ml_agent.py
-FEATURE_COLS = [
-    "rsi_14", "macd_val", "macd_sig", "macd_hist",
-    "bb_high", "bb_low", "bb_pctb",
-    "atr_val", "atr_ratio",
-    "sma_20", "sma_50",
-    "vol_delta", "vol_sma_ratio",
-    "close_pct_1d", "close_pct_5d",
-]
 
 
 def fetch_training_data_indian(symbol: str, period_days: int = 365) -> pd.DataFrame | None:
@@ -84,51 +72,10 @@ def fetch_training_data_crypto(symbol: str, limit: int = 365) -> pd.DataFrame | 
 
 
 def engineer_features(df: pd.DataFrame) -> pd.DataFrame | None:
-    """Engineer all 15 features + target label. Must match ml_agent.py exactly."""
-    df_feat = df.copy()
-
-    try:
-        df_feat['rsi_14'] = ta.momentum.rsi(df_feat['close'], window=14)
-        df_feat['macd_val'] = ta.trend.macd(df_feat['close'])
-        df_feat['macd_sig'] = ta.trend.macd_signal(df_feat['close'])
-        df_feat['macd_hist'] = ta.trend.macd_diff(df_feat['close'])
-
-        df_feat['bb_high'] = ta.volatility.bollinger_hband(df_feat['close'])
-        df_feat['bb_low'] = ta.volatility.bollinger_lband(df_feat['close'])
-        bb_range = df_feat['bb_high'] - df_feat['bb_low']
-        df_feat['bb_pctb'] = np.where(
-            bb_range > 0,
-            (df_feat['close'] - df_feat['bb_low']) / bb_range,
-            0.5
-        )
-
-        df_feat['atr_val'] = ta.volatility.average_true_range(
-            df_feat['high'], df_feat['low'], df_feat['close']
-        )
-        atr_mean = df_feat['atr_val'].rolling(20).mean()
-        df_feat['atr_ratio'] = np.where(
-            atr_mean > 0, df_feat['atr_val'] / atr_mean, 1.0
-        )
-
-        df_feat['sma_20'] = ta.trend.sma_indicator(df_feat['close'], window=20)
-        df_feat['sma_50'] = ta.trend.sma_indicator(df_feat['close'], window=50)
-
-        vol_sma = df_feat['volume'].rolling(20).mean()
-        df_feat['vol_delta'] = df_feat['volume'].diff()
-        df_feat['vol_sma_ratio'] = np.where(
-            vol_sma > 0, df_feat['volume'] / vol_sma, 1.0
-        )
-
-        df_feat['close_pct_1d'] = df_feat['close'].pct_change(1) * 100
-        df_feat['close_pct_5d'] = df_feat['close'].pct_change(5) * 100
-
-    except Exception as e:
-        print(f"      ⚠️ Feature engineering warning: {e}")
+    """Delegate directly to ml_agent.extract_features so training & serving never skew."""
+    df_feat = extract_features(df, for_training=True)
+    if df_feat is None or df_feat.empty:
         return None
-
-    df_feat['target'] = (df_feat['close'].shift(-1) > df_feat['close']).astype(int)
-    df_feat.dropna(inplace=True)
-
     return df_feat
 
 
@@ -180,22 +127,37 @@ def train_single_model(symbol: str, df_features: pd.DataFrame) -> dict:
 
 
 def train_universal_model(all_features: list[pd.DataFrame]) -> dict:
-    """Train a universal fallback model from combined data of all tickers."""
+    """
+    Train a universal fallback model using per-ticker chronological train/test splits
+    (strictly prevents cross-date lookahead leakage from random shuffling).
+    """
     if not all_features:
         return {"status": "SKIPPED", "reason": "No data"}
 
-    combined = pd.concat(all_features, ignore_index=True)
-    available = [f for f in FEATURE_COLS if f in combined.columns]
+    train_parts: list[pd.DataFrame] = []
+    test_parts: list[pd.DataFrame] = []
+    for df_t in all_features:
+        if len(df_t) < 20:
+            continue
+        split_idx = max(1, int(len(df_t) * 0.8))
+        train_parts.append(df_t.iloc[:split_idx])
+        test_parts.append(df_t.iloc[split_idx:])
 
-    if len(combined) < 100:
+    if not train_parts or not test_parts:
+        return {"status": "SKIPPED", "reason": "Not enough split data"}
+
+    train_df = pd.concat(train_parts, ignore_index=True)
+    test_df = pd.concat(test_parts, ignore_index=True)
+    available = [f for f in FEATURE_COLS if f in train_df.columns]
+
+    total_samples = len(train_df) + len(test_df)
+    if total_samples < 100 or len(available) < 5:
         return {"status": "SKIPPED", "reason": "Not enough combined data"}
 
-    X = combined[available]
-    y = combined['target']
-
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.2, shuffle=True, random_state=42
-    )
+    X_train = train_df[available]
+    y_train = train_df["target"]
+    X_test = test_df[available]
+    y_test = test_df["target"]
 
     model = xgb.XGBClassifier(
         n_estimators=150,
@@ -217,12 +179,12 @@ def train_universal_model(all_features: list[pd.DataFrame]) -> dict:
     model_size_kb = os.path.getsize(model_path) / 1024
 
     print(f"\n   🌍 Universal Model: Accuracy={accuracy:.1%}, "
-          f"Samples={len(combined)}, Size={model_size_kb:.0f} KB")
+          f"Samples={total_samples}, Size={model_size_kb:.0f} KB")
 
     return {
         "status": "TRAINED",
         "accuracy": round(accuracy * 100, 1),
-        "total_samples": len(combined),
+        "total_samples": total_samples,
         "train_samples": len(X_train),
         "test_samples": len(X_test),
         "model_size_kb": round(model_size_kb, 1),

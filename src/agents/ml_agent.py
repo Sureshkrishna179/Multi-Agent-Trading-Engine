@@ -40,17 +40,26 @@ except ImportError:
 
 CACHE_DIR = ".cache/ml"
 MODEL_DIR = ".models"
-CACHE_TTL = 6 * 3600  # Cache prediction for 6 hours per symbol
+CACHE_TTL = 1800  # Cache prediction for 30 minutes per symbol
 CONFIDENCE_THRESHOLD = 0.70  # 70% minimum for BUY/SELL signal
 
-# Feature columns used by the model (must match training)
+# Scale-invariant feature columns used identically in training and inference (zero train-serve skew)
 FEATURE_COLS = [
-    "rsi_14", "macd_val", "macd_sig", "macd_hist",
-    "bb_high", "bb_low", "bb_pctb",
-    "atr_val", "atr_ratio",
-    "sma_20", "sma_50",
-    "vol_delta", "vol_sma_ratio",
-    "close_pct_1d", "close_pct_5d",
+    "rsi_14",
+    "macd_pct",
+    "macd_sig_pct",
+    "macd_hist_pct",
+    "bb_width_pct",
+    "bb_pctb",
+    "atr_pct",
+    "atr_ratio",
+    "price_vs_sma20_pct",
+    "price_vs_sma50_pct",
+    "sma20_vs_sma50_pct",
+    "vol_delta_pct",
+    "vol_sma_ratio",
+    "close_pct_1d",
+    "close_pct_5d",
 ]
 
 
@@ -74,7 +83,7 @@ def _load_cache(symbol: str) -> dict | None:
         try:
             with open(filepath, "r") as f:
                 data = json.load(f)
-            if time.time() - data.get("timestamp", 0) < CACHE_TTL:
+            if data.get("schema_v") == 2 and time.time() - data.get("timestamp", 0) < CACHE_TTL:
                 return data.get("result")
         except Exception:
             pass
@@ -86,15 +95,16 @@ def _save_cache(symbol: str, result: dict):
     filepath = _get_cache_file(symbol)
     try:
         with open(filepath, "w") as f:
-            json.dump({"timestamp": time.time(), "result": result}, f, indent=2)
+            json.dump({"schema_v": 2, "timestamp": time.time(), "result": result}, f, indent=2)
     except Exception as e:
         print(f"   ⚠️ Could not save ML cache for {symbol}: {e}")
 
 
-def extract_features(df: pd.DataFrame) -> pd.DataFrame:
+def extract_features(df: pd.DataFrame, for_training: bool = False) -> pd.DataFrame:
     """
-    Enhanced feature engineering with 15 features.
-    Uses the 'ta' library for robust indicator calculation.
+    Scale-invariant feature engineering with 15 normalized indicators.
+    Shared by both offline training (`scripts/train_models.py`) and live inference.
+    When `for_training=True`, future target rows lacking the next candle are dropped.
     """
     if df is None or len(df) < 50 or ta is None:
         return df
@@ -102,54 +112,68 @@ def extract_features(df: pd.DataFrame) -> pd.DataFrame:
     df_feat = df.copy()
 
     try:
-        # ── Core Indicators ──
-        df_feat['rsi_14'] = ta.momentum.rsi(df_feat['close'], window=14)
-        df_feat['macd_val'] = ta.trend.macd(df_feat['close'])
-        df_feat['macd_sig'] = ta.trend.macd_signal(df_feat['close'])
-        df_feat['macd_hist'] = ta.trend.macd_diff(df_feat['close'])
+        close = df_feat["close"].astype(float)
+        safe_close = np.where(close > 0, close, np.nan)
 
-        # ── Bollinger Bands + %B ──
-        df_feat['bb_high'] = ta.volatility.bollinger_hband(df_feat['close'])
-        df_feat['bb_low'] = ta.volatility.bollinger_lband(df_feat['close'])
-        bb_range = df_feat['bb_high'] - df_feat['bb_low']
-        df_feat['bb_pctb'] = np.where(
+        # ── Core Oscillators & Normalized MACD ──
+        df_feat["rsi_14"] = ta.momentum.rsi(close, window=14)
+        macd_val = ta.trend.macd(close)
+        macd_sig = ta.trend.macd_signal(close)
+        macd_hist = ta.trend.macd_diff(close)
+        df_feat["macd_pct"] = (macd_val / safe_close) * 100.0
+        df_feat["macd_sig_pct"] = (macd_sig / safe_close) * 100.0
+        df_feat["macd_hist_pct"] = (macd_hist / safe_close) * 100.0
+
+        # ── Bollinger Bands Width & %B ──
+        bb_high = ta.volatility.bollinger_hband(close)
+        bb_low = ta.volatility.bollinger_lband(close)
+        bb_range = bb_high - bb_low
+        df_feat["bb_width_pct"] = (bb_range / safe_close) * 100.0
+        df_feat["bb_pctb"] = np.where(
             bb_range > 0,
-            (df_feat['close'] - df_feat['bb_low']) / bb_range,
-            0.5
+            (close - bb_low) / bb_range,
+            0.5,
         )
 
-        # ── Volatility ──
-        df_feat['atr_val'] = ta.volatility.average_true_range(
-            df_feat['high'], df_feat['low'], df_feat['close']
+        # ── Volatility Ratios ──
+        atr_val = ta.volatility.average_true_range(
+            df_feat["high"].astype(float),
+            df_feat["low"].astype(float),
+            close,
         )
-        atr_mean = df_feat['atr_val'].rolling(20).mean()
-        df_feat['atr_ratio'] = np.where(
-            atr_mean > 0, df_feat['atr_val'] / atr_mean, 1.0
-        )
+        df_feat["atr_pct"] = (atr_val / safe_close) * 100.0
+        atr_mean = atr_val.rolling(20).mean()
+        df_feat["atr_ratio"] = np.where(atr_mean > 0, atr_val / atr_mean, 1.0)
 
-        # ── Trend ──
-        df_feat['sma_20'] = ta.trend.sma_indicator(df_feat['close'], window=20)
-        df_feat['sma_50'] = ta.trend.sma_indicator(df_feat['close'], window=50)
+        # ── Scale-Free Moving Average Spreads ──
+        sma_20 = ta.trend.sma_indicator(close, window=20)
+        sma_50 = ta.trend.sma_indicator(close, window=50)
+        df_feat["price_vs_sma20_pct"] = np.where(sma_20 > 0, ((close - sma_20) / sma_20) * 100.0, 0.0)
+        df_feat["price_vs_sma50_pct"] = np.where(sma_50 > 0, ((close - sma_50) / sma_50) * 100.0, 0.0)
+        df_feat["sma20_vs_sma50_pct"] = np.where(sma_50 > 0, ((sma_20 - sma_50) / sma_50) * 100.0, 0.0)
 
-        # ── Volume Features ──
-        vol_sma = df_feat['volume'].rolling(20).mean()
-        df_feat['vol_delta'] = df_feat['volume'].diff()
-        df_feat['vol_sma_ratio'] = np.where(
-            vol_sma > 0, df_feat['volume'] / vol_sma, 1.0
-        )
+        # ── Normalized Volume Features ──
+        volume = df_feat["volume"].astype(float)
+        vol_sma = volume.rolling(20).mean()
+        df_feat["vol_delta_pct"] = np.where(vol_sma > 0, (volume.diff() / vol_sma) * 100.0, 0.0)
+        df_feat["vol_sma_ratio"] = np.where(vol_sma > 0, volume / vol_sma, 1.0)
 
         # ── Price Momentum ──
-        df_feat['close_pct_1d'] = df_feat['close'].pct_change(1) * 100
-        df_feat['close_pct_5d'] = df_feat['close'].pct_change(5) * 100
+        df_feat["close_pct_1d"] = close.pct_change(1) * 100.0
+        df_feat["close_pct_5d"] = close.pct_change(5) * 100.0
 
     except Exception as e:
         print(f"   ⚠️ Feature calculation warning: {e}")
 
-    # Target Variable: 1 if next candle's close is higher than current close, else 0
-    df_feat['target'] = (df_feat['close'].shift(-1) > df_feat['close']).astype(int)
+    next_close = df_feat["close"].shift(-1)
+    df_feat["target"] = np.where(next_close.notna(), (next_close > df_feat["close"]).astype(float), np.nan)
 
-    # Drop rows with NaN
-    df_feat.dropna(inplace=True)
+    present_cols = [c for c in FEATURE_COLS if c in df_feat.columns]
+    if present_cols:
+        df_feat.dropna(subset=present_cols, inplace=True)
+    if for_training and "target" in df_feat.columns:
+        df_feat.dropna(subset=["target"], inplace=True)
+        df_feat["target"] = df_feat["target"].astype(int)
     return df_feat
 
 
@@ -228,6 +252,12 @@ def analyze(df: pd.DataFrame, symbol: str, force_retrain: bool = False) -> dict:
     inference_mode = "Unknown"
 
     if model is not None:
+        expected_cols = getattr(model, "feature_names_in_", None)
+        if expected_cols is not None and list(expected_cols) != available_features:
+            print(f"   ⚠️ Pre-trained model schema mismatch ({model_name}); retraining on-the-fly.")
+            model = None
+
+    if model is not None:
         try:
             prob = model.predict_proba(X_latest)[0]
             prob_bear, prob_bull = float(prob[0]), float(prob[1])
@@ -238,14 +268,14 @@ def analyze(df: pd.DataFrame, symbol: str, force_retrain: bool = False) -> dict:
 
     # ── Step 4: Fallback — Train On-The-Fly ──
     if model is None:
-        df_train = df_ml.iloc[:-1]
+        df_train = df_ml.iloc[:-1].dropna(subset=["target"]).copy()
         if len(df_train) < 15 or df_train["target"].nunique() < 2:
             print("   ⚠️ Insufficient class variance for on-the-fly ML training.")
             return {"action": "HOLD", "confidence": 0.0, "error": "Insufficient training target variance"}
 
-        print("   🔧 No pre-trained model found. Training on-the-fly...")
+        print("   🔧 No compatible pre-trained model found. Training on-the-fly...")
         X = df_train[available_features]
-        y = df_train['target']
+        y = df_train["target"].astype(int)
 
         model = xgb.XGBClassifier(
             n_estimators=50,

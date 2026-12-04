@@ -3,11 +3,13 @@ import { ArrowUpRight, ArrowDownRight, Wallet, TrendingUp, Layers, CheckCircle2 
 
 export default function HeroHUD({ portfolio, currency = "₹" }) {
   const capital = portfolio?.available_capital || 0;
+  const totalEquity = portfolio?.total_equity || (capital + (portfolio?.deployed_capital || 0));
   const pnl = portfolio?.daily_pnl || 0;
   const positions = portfolio?.open_positions || 0;
   const trades = portfolio?.total_trades || 0;
+  const maxDdPct = portfolio?.max_daily_loss_pct ?? 3.0;
   const isPositive = pnl >= 0;
-  const pnlPercent = capital > 0 ? (pnl / capital) * 100 : 0;
+  const pnlPercent = totalEquity > 0 ? (pnl / totalEquity) * 100 : (capital > 0 ? (pnl / capital) * 100 : 0);
 
   return (
     <div className="bg-gradient-to-r from-[#0d0d1a] via-[#120d24] to-[#0d0d1a] border border-[#231b40] rounded-xl p-4 sm:p-5 mb-4 shadow-xl">
@@ -74,12 +76,12 @@ export default function HeroHUD({ portfolio, currency = "₹" }) {
           <div className="mt-1.5">
             <div className="flex justify-between text-[10px] font-mono text-gray-400 mb-0.5">
               <span>Risk Ceiling</span>
-              <span>6.0% Max DD</span>
+              <span>{maxDdPct.toFixed(1)}% Max DD</span>
             </div>
             <div className="w-full bg-[#1e1e30] h-1.5 rounded-full overflow-hidden">
               <div
                 className="bg-purple-500 h-full rounded-full transition-all"
-                style={{ width: `${Math.min(100, (Math.abs(pnlPercent) / 6.0) * 100)}%` }}
+                style={{ width: `${Math.min(100, maxDdPct > 0 ? (Math.abs(pnlPercent) / maxDdPct) * 100 : 0)}%` }}
               />
             </div>
           </div>

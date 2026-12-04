@@ -30,9 +30,19 @@ def analyze(symbol: str, market_type: str = "indian") -> dict:
 
     try:
         ticker = yf.Ticker(symbol)
-        info = ticker.info
+        info = ticker.info or {}
+        if not info:
+            return {
+                "score": 0.0,
+                "label": "UNKNOWN",
+                "recommendation": "ABSTAIN",
+                "reasoning": "Fundamental metadata unavailable from Yahoo Finance.",
+                "metrics": {},
+            }
 
-        pe_ratio = info.get("trailingPE") or info.get("forwardPE")
+        pe_ratio = info.get("trailingPE")
+        if pe_ratio is None:
+            pe_ratio = info.get("forwardPE")
         revenue_growth = info.get("revenueGrowth")
         debt_to_equity = info.get("debtToEquity")
         eps = info.get("trailingEps")
@@ -40,20 +50,20 @@ def analyze(symbol: str, market_type: str = "indian") -> dict:
         score = 0.0
         reasons = []
 
-        # Evaluate P/E
-        if pe_ratio:
-            if pe_ratio < 15:
+        # Evaluate P/E (explicit None check preserves 0.0 ratios cleanly)
+        if pe_ratio is not None:
+            if pe_ratio > 0 and pe_ratio < 15:
                 score += 0.4
                 reasons.append(f"Undervalued P/E ({pe_ratio:.1f})")
-            elif pe_ratio > config.FUNDAMENTAL_PE_MAX:
+            elif pe_ratio > config.FUNDAMENTAL_PE_MAX or pe_ratio < 0:
                 score -= 0.5
-                reasons.append(f"Overvalued P/E ({pe_ratio:.1f} > {config.FUNDAMENTAL_PE_MAX})")
+                reasons.append(f"Rich/negative P/E ({pe_ratio:.1f})")
         else:
             reasons.append("P/E missing (loss making?)")
             score -= 0.2
 
         # Evaluate Revenue Growth
-        if revenue_growth:
+        if revenue_growth is not None:
             if revenue_growth > 0.20:
                 score += 0.3
                 reasons.append(f"High growth (+{revenue_growth:.1%})")
@@ -62,12 +72,15 @@ def analyze(symbol: str, market_type: str = "indian") -> dict:
                 reasons.append(f"Shrinking revenue ({revenue_growth:.1%})")
 
         # Evaluate Debt
-        if debt_to_equity:
+        if debt_to_equity is not None:
             # yfinance reports debt/equity as a percentage sometimes (e.g. 150 = 1.5)
             de_ratio = debt_to_equity / 100 if debt_to_equity > 10 else debt_to_equity
             if de_ratio > config.FUNDAMENTAL_DEBT_EQUITY_MAX:
                 score -= 0.3
                 reasons.append(f"High Debt/Equity ({de_ratio:.1f})")
+            elif de_ratio == 0:
+                score += 0.1
+                reasons.append("Zero debt balance sheet")
 
         # Bound score between -1 and +1
         score = max(-1.0, min(1.0, score))
@@ -99,7 +112,7 @@ def analyze(symbol: str, market_type: str = "indian") -> dict:
         return {
             "score": 0.0,
             "label": "UNKNOWN",
-            "recommendation": "HOLD",
+            "recommendation": "ABSTAIN",
             "reasoning": f"Fundamental API error: {e}",
             "metrics": {}
         }

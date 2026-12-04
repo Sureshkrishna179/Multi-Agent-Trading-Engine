@@ -62,15 +62,14 @@ class TwitterSource(BaseSentimentSource):
             # rather than silently injecting a neutral 50.0 that skews the score.
             return None
 
-        # Basic lexical scoring similar to NewsRSS
-        # A production bot would pass these through an LLM for precise intent.
+        import re
         from src.agents.sentiment_sources.news_rss import NEGATIVE_WORDS, POSITIVE_WORDS
 
         pos_score = 0
         neg_score = 0
 
         for text in tweets:
-            words = set(text.lower().split())
+            words = set(re.findall(r"[a-z]+", text.lower()))
             if words.intersection(POSITIVE_WORDS):
                 pos_score += 1
             if words.intersection(NEGATIVE_WORDS):

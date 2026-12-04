@@ -975,3 +975,86 @@ def test_duplicate_open_position_on_same_symbol_blocked(monkeypatch: pytest.Monk
     assert d.approved is False
     assert "Duplicate open position" in d.reason
     assert len(fake_supa.store["positions"]) == 1
+
+
+# 16. 2% Risk-Per-Trade Cap & Automated SL/TP Exit Monitor
+def test_2pct_risk_per_trade_caps_wide_sl_position_size() -> None:
+    fake_supa = FakeSupabaseClient(initial_cash=10_000.0)
+    db = DatabaseClient(client=fake_supa)
+
+    wide_sl_prop = {
+        "symbol": "ETH/USDT",
+        "market": "CRYPTO",
+        "action": "BUY",
+        "entry_price": 100.0,
+        "stop_loss": 80.0,   # 20% SL distance
+        "take_profit": 140.0,  # R:R = 2.0
+        "confidence": 0.85,
+        "momentum_score": 0.70,
+        "reasoning": "Strong trend breakout with volume confirmation.",
+        "risk_level": "LOW",
+    }
+    snap = _fresh_snapshot(symbol="ETH/USDT", price=100.0)
+    d = evaluate_trade_guard(wide_sl_prop, snap, db, idempotency_key="RISK-CAP-2PCT")
+    assert d.approved is True
+    # 2% of $10,000 = $200 max loss; $200 / ($100 - $80) = 10 units ($1,000 notional < $1,500)
+    assert d.quantity == pytest.approx(10.0, abs=1e-4)
+    assert (d.quantity * abs(100.0 - 80.0)) <= (10_000.0 * config.MAX_RISK_PER_TRADE + 1e-6)
+
+
+def test_monitor_open_positions_closes_sl_and_tp_accurately() -> None:
+    fake_supa = FakeSupabaseClient(initial_cash=8_000.0, initial_cash_inr=100_000.0)
+    fake_supa.store["positions"].extend(
+        [
+            {
+                "id": "pos-tp-1",
+                "symbol": "SOL/USDT",
+                "market": "CRYPTO",
+                "side": "BUY",
+                "entry_price": 100.0,
+                "quantity": 10.0,
+                "stop_loss": 95.0,
+                "take_profit": 120.0,
+                "momentum_score": 0.65,
+                "status": "OPEN",
+                "mode": "PAPER",
+            },
+            {
+                "id": "pos-sl-2",
+                "symbol": "ATOM/USDT",
+                "market": "CRYPTO",
+                "side": "BUY",
+                "entry_price": 2.0,
+                "quantity": 500.0,
+                "stop_loss": 1.80,
+                "take_profit": 2.50,
+                "momentum_score": 0.45,
+                "status": "OPEN",
+                "mode": "PAPER",
+            },
+        ]
+    )
+    db = DatabaseClient(client=fake_supa)
+    notifier = _DummyNotifier()
+
+    prices = {"SOL/USDT": 125.0, "ATOM/USDT": 1.75}  # TP hit (+250), SL hit (-125)
+    res1 = execution_engine.monitor_open_positions(
+        db,
+        notifier=notifier,
+        price_fetcher=lambda s, _m: prices[s],
+    )
+    assert res1["checked"] == 2
+    assert res1["closed"] == 2
+    assert all(p["status"] == "CLOSED" for p in fake_supa.store["positions"])
+    # SOL proceeds: 1250 - 1.25 fee = 1248.75; ATOM proceeds: 875 - 0.875 fee = 874.125
+    # Starting cash 8000 -> 8000 + 1248.75 + 874.125 = 10122.875
+    assert fake_supa.store["bot_state"][0]["cash_balance_usdt"] == pytest.approx(10_122.875, abs=0.05)
+    assert len(notifier.messages) == 2
+
+    # Idempotency: re-running monitor must not double-close
+    res2 = execution_engine.monitor_open_positions(
+        db,
+        notifier=notifier,
+        price_fetcher=lambda s, _m: prices[s],
+    )
+    assert res2["closed"] == 0

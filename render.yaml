@@ -7,13 +7,19 @@ services:
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
-      - key: EXECUTION_MODE
+      - key: TRADING_MODE
         value: PAPER
+      - key: CONFIRM_LIVE_TRADING
+        value: NO
+      - key: NSE_TRADING_STYLE
+        value: SWING
       - key: GEMINI_API_KEY
         sync: false
-      - key: DEFAULT_CAPITAL_INR
+      - key: DEFAULT_PAPER_CASH_INR
         value: "100000"
-      - key: DEFAULT_CAPITAL_USD
+      - key: DEFAULT_PAPER_CASH_USDT
         value: "10000"
-      - key: MAX_RISK_PER_TRADE
-        value: "0.02"
+      - key: MAX_DAILY_LOSS_PCT
+        value: "0.03"
+      - key: MAX_POSITION_SIZE_PCT
+        value: "0.15"

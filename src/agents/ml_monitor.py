@@ -14,6 +14,7 @@ Cost: $0 — Pure Python, no external services.
 
 import json
 import os
+import threading
 import time
 
 MONITOR_FILE = ".cache/ml_monitor.json"
@@ -22,6 +23,7 @@ ROLLING_WINDOW = 100        # Compute accuracy over last 100
 DRIFT_THRESHOLD = 0.52      # Below 52% → model is drifting
 RECOVERY_THRESHOLD = 0.55   # Above 55% → model has recovered
 DEFAULT_ML_WEIGHT = 0.25    # Normal ML voting weight (25%)
+_MONITOR_LOCK = threading.RLock()
 
 
 def _load_monitor() -> dict:
@@ -44,13 +46,22 @@ def _load_monitor() -> dict:
 
 
 def _save_monitor(state: dict):
-    """Save monitor state to disk."""
-    os.makedirs(os.path.dirname(MONITOR_FILE), exist_ok=True)
+    """Save monitor state atomically to disk."""
+    monitor_dir = os.path.dirname(MONITOR_FILE)
+    if monitor_dir:
+        os.makedirs(monitor_dir, exist_ok=True)
+    tmp_path = f"{MONITOR_FILE}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
-        with open(MONITOR_FILE, "w") as f:
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2)
+        os.replace(tmp_path, MONITOR_FILE)
     except Exception as e:
         print(f"   ⚠️ MLOps Monitor save error: {e}")
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
 
 
 def log_prediction(symbol: str, predicted_action: str, price_at_prediction: float):
@@ -58,29 +69,26 @@ def log_prediction(symbol: str, predicted_action: str, price_at_prediction: floa
     Log a new ML prediction. The actual outcome will be evaluated
     on the next scan of the same symbol.
     """
-    state = _load_monitor()
+    with _MONITOR_LOCK:
+        state = _load_monitor()
+        _evaluate_pending(state)
 
-    # Before logging new prediction, evaluate any pending predictions
-    # that now have enough time elapsed (we check if price moved in the predicted direction)
-    _evaluate_pending(state)
+        prediction = {
+            "symbol": symbol,
+            "predicted_action": predicted_action,
+            "price_at_prediction": price_at_prediction,
+            "timestamp": time.time(),
+            "evaluated": False,
+            "correct": None,
+        }
 
-    prediction = {
-        "symbol": symbol,
-        "predicted_action": predicted_action,
-        "price_at_prediction": price_at_prediction,
-        "timestamp": time.time(),
-        "evaluated": False,
-        "correct": None,
-    }
+        state["predictions"].append(prediction)
+        state["total_predictions"] += 1
 
-    state["predictions"].append(prediction)
-    state["total_predictions"] += 1
+        if len(state["predictions"]) > MAX_HISTORY:
+            state["predictions"] = state["predictions"][-MAX_HISTORY:]
 
-    # Trim history to prevent unbounded growth
-    if len(state["predictions"]) > MAX_HISTORY:
-        state["predictions"] = state["predictions"][-MAX_HISTORY:]
-
-    _save_monitor(state)
+        _save_monitor(state)
 
 
 def _evaluate_pending(state: dict):
@@ -132,87 +140,80 @@ def get_model_health() -> dict:
     Returns the current ML model health status.
     Called by the pipeline and dashboard to determine if ML should vote.
     """
-    state = _load_monitor()
+    with _MONITOR_LOCK:
+        state = _load_monitor()
+        _evaluate_pending(state)
 
-    # Evaluate any pending predictions first
-    _evaluate_pending(state)
+        evaluated = [p for p in state["predictions"] if p["evaluated"]]
+        recent = evaluated[-ROLLING_WINDOW:] if len(evaluated) >= 10 else evaluated
 
-    # Compute rolling accuracy
-    evaluated = [p for p in state["predictions"] if p["evaluated"]]
-    recent = evaluated[-ROLLING_WINDOW:] if len(evaluated) >= 10 else evaluated
+        if len(recent) < 10:
+            return {
+                "status": "WARMING_UP",
+                "accuracy": None,
+                "predictions_evaluated": len(evaluated),
+                "predictions_total": state["total_predictions"],
+                "is_drifted": False,
+                "ml_weight": DEFAULT_ML_WEIGHT,
+                "message": f"Collecting data ({len(evaluated)}/10 evaluated so far)",
+            }
 
-    if len(recent) < 10:
-        # Not enough data to judge — keep ML active
+        correct_count = sum(1 for p in recent if p["correct"])
+        accuracy = correct_count / len(recent)
+        state["current_accuracy"] = round(accuracy, 4)
+
+        was_drifted = state["is_drifted"]
+
+        if accuracy < DRIFT_THRESHOLD and not was_drifted:
+            state["is_drifted"] = True
+            state["last_drift_time"] = time.time()
+            print(
+                f"   🔴 MLOps ALERT: Model drift detected! "
+                f"Accuracy={accuracy:.1%} < {DRIFT_THRESHOLD:.0%}. ML weight → 0%"
+            )
+        elif accuracy >= RECOVERY_THRESHOLD and was_drifted:
+            state["is_drifted"] = False
+            state["last_recovery_time"] = time.time()
+            print(
+                f"   🟢 MLOps: Model recovered! "
+                f"Accuracy={accuracy:.1%} > {RECOVERY_THRESHOLD:.0%}. "
+                f"ML weight → {DEFAULT_ML_WEIGHT:.0%}"
+            )
+
+        _save_monitor(state)
+
+        is_drifted = state["is_drifted"]
+        ml_weight = 0.0 if is_drifted else DEFAULT_ML_WEIGHT
+
+        if is_drifted:
+            status = "DRIFTED"
+            message = f"⚠️ Model drifted ({accuracy:.1%} accuracy). Voting weight zeroed to prevent bad signals."
+        else:
+            status = "HEALTHY"
+            message = f"Model performing well ({accuracy:.1%} accuracy over last {len(recent)} predictions)."
+
         return {
-            "status": "WARMING_UP",
-            "accuracy": None,
+            "status": status,
+            "accuracy": round(accuracy, 4),
+            "accuracy_pct": f"{accuracy:.1%}",
             "predictions_evaluated": len(evaluated),
             "predictions_total": state["total_predictions"],
-            "is_drifted": False,
-            "ml_weight": DEFAULT_ML_WEIGHT,
-            "message": f"Collecting data ({len(evaluated)}/10 evaluated so far)",
+            "is_drifted": is_drifted,
+            "ml_weight": ml_weight,
+            "message": message,
         }
-
-    correct_count = sum(1 for p in recent if p["correct"])
-    accuracy = correct_count / len(recent)
-
-    state["current_accuracy"] = round(accuracy, 4)
-
-    # ── Drift Detection ──
-    was_drifted = state["is_drifted"]
-
-    if accuracy < DRIFT_THRESHOLD and not was_drifted:
-        # MODEL DRIFT DETECTED — Zero out voting weight
-        state["is_drifted"] = True
-        state["last_drift_time"] = time.time()
-        print(
-            f"   🔴 MLOps ALERT: Model drift detected! "
-            f"Accuracy={accuracy:.1%} < {DRIFT_THRESHOLD:.0%}. ML weight → 0%"
-        )
-
-    elif accuracy >= RECOVERY_THRESHOLD and was_drifted:
-        # MODEL RECOVERED — Restore voting weight
-        state["is_drifted"] = False
-        state["last_recovery_time"] = time.time()
-        print(
-            f"   🟢 MLOps: Model recovered! "
-            f"Accuracy={accuracy:.1%} > {RECOVERY_THRESHOLD:.0%}. "
-            f"ML weight → {DEFAULT_ML_WEIGHT:.0%}"
-        )
-
-    _save_monitor(state)
-
-    is_drifted = state["is_drifted"]
-    ml_weight = 0.0 if is_drifted else DEFAULT_ML_WEIGHT
-
-    if is_drifted:
-        status = "DRIFTED"
-        message = f"⚠️ Model drifted ({accuracy:.1%} accuracy). Voting weight zeroed to prevent bad signals."
-    else:
-        status = "HEALTHY"
-        message = f"Model performing well ({accuracy:.1%} accuracy over last {len(recent)} predictions)."
-
-    return {
-        "status": status,
-        "accuracy": round(accuracy, 4),
-        "accuracy_pct": f"{accuracy:.1%}",
-        "predictions_evaluated": len(evaluated),
-        "predictions_total": state["total_predictions"],
-        "is_drifted": is_drifted,
-        "ml_weight": ml_weight,
-        "message": message,
-    }
 
 
 def reset_monitor():
     """Reset the monitor (useful after major model changes)."""
-    _save_monitor({
-        "predictions": [],
-        "is_drifted": False,
-        "current_accuracy": None,
-        "total_predictions": 0,
-        "total_correct": 0,
-        "last_drift_time": None,
-        "last_recovery_time": None,
-    })
-    print("   🔄 MLOps Monitor reset.")
+    with _MONITOR_LOCK:
+        _save_monitor({
+            "predictions": [],
+            "is_drifted": False,
+            "current_accuracy": None,
+            "total_predictions": 0,
+            "total_correct": 0,
+            "last_drift_time": None,
+            "last_recovery_time": None,
+        })
+        print("   🔄 MLOps Monitor reset.")

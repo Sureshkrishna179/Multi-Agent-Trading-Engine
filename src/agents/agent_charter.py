@@ -142,38 +142,40 @@ def compute_consensus(pipeline_result: dict) -> dict:
     }
 
     # ── Agent 5: Fundamental ──
-    # For crypto, fundamental_agent returns score=0.0 and label="NEUTRAL" because
-    # P/E / Debt-to-Equity don't exist for BTC/SOL. If we let this vote at full
-    # weight it anchors the consensus toward HOLD on every crypto scan.
-    # Fix: detect the crypto neutral and zero-out the weight so it abstains.
+    # Abstain explicitly on crypto or API errors so missing valuation data
+    # does not silently pull consensus toward HOLD.
     fund = pipeline_result.get("agent_5_fundamental", {})
     fund_label = fund.get("label", "")
+    fund_rec = str(fund.get("recommendation", "HOLD")).upper()
     is_fund_abstaining = (
-        fund_label in ("NEUTRAL", "UNKNOWN")
-        and fund.get("reasoning", "").startswith("Crypto fundamentals")
+        fund_rec == "ABSTAIN"
+        or (fund_label in ("NEUTRAL", "UNKNOWN") and fund.get("reasoning", "").startswith("Crypto fundamentals"))
     )
-    fund_signal = _action_to_signal(fund.get("recommendation", "HOLD"))
+    fund_signal = _action_to_signal(fund_rec)
     fund_effective_weight = 0.0 if is_fund_abstaining else CHARTERS["agent_5_fundamental"]["weight"]
     agent_votes["agent_5_fundamental"] = {
         "signal": fund_signal * 0.7,  # Fundamentals are slower-moving, dampen slightly
         "weight": fund_effective_weight,
         "name": CHARTERS["agent_5_fundamental"]["name"],
         "raw_data": (
-            "Abstaining (crypto — no P/E data)"
+            f"Abstaining ({fund_label or 'N/A'})"
             if is_fund_abstaining
-            else f"Recommendation: {fund.get('recommendation', 'N/A')}"
+            else f"Recommendation: {fund_rec}"
         ),
     }
 
     # ── Agent 6: Debate Judge ──
     debate = pipeline_result.get("agent_6_debate", {})
-    debate_signal = _action_to_signal(debate.get("final_action", "HOLD"))
-    debate_conf = debate.get("final_confidence", 0.5)
+    debate_action = str(debate.get("final_action", "HOLD")).upper()
+    debate_signal = _action_to_signal(debate_action)
+    debate_conf = float(debate.get("final_confidence", 0.5) or 0.0)
+    is_debate_abstaining = debate_action == "ABSTAIN" or str(debate.get("model_used", "")) == "Fallback"
+    debate_weight = 0.0 if is_debate_abstaining else CHARTERS["agent_6_debate"]["weight"]
     agent_votes["agent_6_debate"] = {
         "signal": debate_signal * debate_conf,
-        "weight": CHARTERS["agent_6_debate"]["weight"],
+        "weight": debate_weight,
         "name": CHARTERS["agent_6_debate"]["name"],
-        "raw_data": f"Judge: {debate.get('final_action', 'HOLD')}, Confidence: {debate_conf:.1%}",
+        "raw_data": f"Judge: {debate_action}, Confidence: {debate_conf:.1%}",
     }
 
     # ── Agent 7: ML Brain (with MLOps Drift Check) ──
@@ -200,13 +202,17 @@ def compute_consensus(pipeline_result: dict) -> dict:
 
     # ── Agent 8: Optimizer ──
     opt = pipeline_result.get("agent_8_optimizer", {})
-    pruned = opt.get("pruned", 0)
-    total = opt.get("total_tested", 1)
-    # If many strategies are pruned, it's a bearish signal (market is choppy)
-    opt_signal = -0.5 if (pruned / max(total, 1)) > 0.5 else 0.3
+    pruned = int(opt.get("pruned", 0) or 0)
+    total = int(opt.get("total_tested", 0) or 0)
+    if total <= 0:
+        opt_signal = 0.0
+        opt_weight = 0.0
+    else:
+        opt_signal = -0.5 if (pruned / total) > 0.5 else 0.3
+        opt_weight = CHARTERS["agent_8_optimizer"]["weight"]
     agent_votes["agent_8_optimizer"] = {
         "signal": opt_signal,
-        "weight": CHARTERS["agent_8_optimizer"]["weight"],
+        "weight": opt_weight,
         "name": CHARTERS["agent_8_optimizer"]["name"],
         "raw_data": f"Tested: {total}, Pruned: {pruned}, Active: {opt.get('active_alpha_strategies', 0)}",
     }

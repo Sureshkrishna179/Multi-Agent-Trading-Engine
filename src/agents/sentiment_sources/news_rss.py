@@ -119,7 +119,7 @@ class NewsRSSSource(BaseSentimentSource):
         neg_score = 0
 
         for hl in headlines:
-            words = set(hl.split())
+            words = set(re.findall(r"[a-z]+", hl.lower()))
             if words.intersection(POSITIVE_WORDS):
                 pos_score += 1
             if words.intersection(NEGATIVE_WORDS):

@@ -186,16 +186,18 @@ def get_macro_news_pulse(market_type: str = "indian") -> dict:
 
 
 def _bulk_fetch_indian(
-    symbols: list[str], period_days: int = 120
+    symbols: list[str],
+    period_days: int = 120,
+    interval: str = "1d",
 ) -> dict[str, pd.DataFrame]:
     """
-    Fetch daily (1d) OHLCV data for all Indian tickers using yfinance batch download.
+    Fetch OHLCV data for all Indian tickers using yfinance batch download.
     yfinance.download() with multiple tickers makes a SINGLE combined HTTP request.
     """
     import yfinance as yf
 
     print(
-        f"   📡 Bulk fetching {len(symbols)} Indian stocks (1d swing bars, single API call)..."
+        f"   📡 Bulk fetching {len(symbols)} Indian stocks ({interval} bars, single API call)..."
     )
     start = time.time()
 
@@ -203,17 +205,17 @@ def _bulk_fetch_indian(
         raw = yf.download(
             tickers=symbols,
             period=f"{period_days}d",
-            interval="1d",
+            interval=interval,
             group_by="ticker",
             threads=True,
             progress=False,
         )
     except Exception as e:
         print(f"   ⚠️ Bulk fetch failed ({e}), falling back to individual fetches...")
-        return _fallback_individual_fetch_indian(symbols, period_days)
+        return _fallback_individual_fetch_indian(symbols, period_days, interval=interval)
 
     if raw is None or raw.empty:
-        return _fallback_individual_fetch_indian(symbols, period_days)
+        return _fallback_individual_fetch_indian(symbols, period_days, interval=interval)
 
     result = {}
     is_multi = isinstance(raw.columns, pd.MultiIndex)
@@ -238,7 +240,7 @@ def _bulk_fetch_indian(
             pass
 
     if not result:
-        return _fallback_individual_fetch_indian(symbols, period_days)
+        return _fallback_individual_fetch_indian(symbols, period_days, interval=interval)
 
     elapsed = time.time() - start
     print(f"   ✅ Fetched {len(result)}/{len(symbols)} stocks in {elapsed:.1f}s")
@@ -246,13 +248,15 @@ def _bulk_fetch_indian(
 
 
 def _fallback_individual_fetch_indian(
-    symbols: list[str], period_days: int
+    symbols: list[str],
+    period_days: int,
+    interval: str = "1d",
 ) -> dict[str, pd.DataFrame]:
     """Fallback: fetch each ticker individually if batch fails."""
     result = {}
     for sym in symbols:
         try:
-            df = indian_market.fetch_ohlcv(sym, period_days=period_days)
+            df = indian_market.fetch_ohlcv(sym, period_days=period_days, interval=interval)
             if len(df) >= 20:
                 result[sym] = df
         except Exception:
@@ -396,7 +400,12 @@ def screen_universe(
     if top_n is None:
         top_n = config.SCREENER_TOP_N
 
-    timeframe = "1d" if market_type == "indian" else "4h"
+    if market_type == "indian" and config.is_nse_intraday_enabled():
+        timeframe = config.NSE_INTRADAY_INTERVAL
+        effective_days = min(period_days, 30)
+    else:
+        timeframe = "1d" if market_type == "indian" else "4h"
+        effective_days = period_days
 
     print(f"\n{'=' * 60}")
     print(f"🔍 UNIVERSE SCREENER — {market_type.upper()} MARKET ({timeframe})")
@@ -405,7 +414,7 @@ def screen_universe(
     # Step 1: Bulk Fetch
     if market_type == "indian":
         symbols = config.INDIAN_WATCHLIST
-        data_map = _bulk_fetch_indian(symbols, period_days)
+        data_map = _bulk_fetch_indian(symbols, effective_days, interval=timeframe)
     else:
         symbols = config.CRYPTO_WATCHLIST
         data_map = _bulk_fetch_crypto(symbols, timeframe=timeframe, limit=120)
